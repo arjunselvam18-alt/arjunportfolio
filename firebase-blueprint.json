@@ -1,0 +1,284 @@
+{
+  "entities": {
+    "PortfolioProfile": {
+      "title": "PortfolioProfile",
+      "description": "Public developer profile, Home hero CTAs/highlights, and About bio details for Arjun Selvam.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "headline": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "intro": { "type": "string", "minLength": 1, "maxLength": 800 },
+        "bio": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "location": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "githubUrl": { "type": "string", "maxLength": 400 },
+        "linkedinUrl": { "type": "string", "maxLength": 400 },
+        "avatarUrl": { "type": "string", "maxLength": 1000 },
+        "careerGoals": { "type": "string", "maxLength": 1000 },
+        "availability": { "type": "string", "maxLength": 200 },
+        "technicalInterests": { "type": "array" },
+        "strengths": { "type": "array" },
+        "primaryCtaLabel": { "type": "string", "maxLength": 60 },
+        "primaryCtaTarget": {
+          "type": "string",
+          "enum": ["home", "about", "skills", "learning", "projects", "education", "certificates", "contact", "resume"]
+        },
+        "secondaryCtaLabel": { "type": "string", "maxLength": 60 },
+        "secondaryCtaTarget": {
+          "type": "string",
+          "enum": ["resume-download", "home", "about", "skills", "learning", "projects", "education", "certificates", "contact", "resume"]
+        },
+        "heroCohortLabel": { "type": "string", "maxLength": 80 },
+        "heroHighlightAvailability": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "name",
+        "role",
+        "headline",
+        "intro",
+        "bio",
+        "location",
+        "email",
+        "githubUrl",
+        "linkedinUrl",
+        "avatarUrl",
+        "careerGoals",
+        "availability",
+        "technicalInterests",
+        "strengths",
+        "updatedAt"
+      ]
+    },
+    "SkillItem": {
+      "title": "SkillItem",
+      "description": "A technical, learning, or soft skill entry with proficiency level and optional subgroup/learning status.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "category": { "type": "string", "enum": ["technical", "learning", "soft"] },
+        "level": {
+          "type": "string",
+          "enum": [
+            "Beginner",
+            "Elementary",
+            "Pre-Intermediate",
+            "Intermediate",
+            "Upper-Intermediate",
+            "Advanced"
+          ]
+        },
+        "description": { "type": "string", "maxLength": 300 },
+        "order": { "type": "integer" },
+        "isPublic": { "type": "boolean" },
+        "subGroup": { "type": "string", "enum": ["languages", "frontend", "database", "other"] },
+        "learningCategory": { "type": "string", "maxLength": 80 },
+        "learningStatus": { "type": "string", "enum": ["Currently Exploring", "Completed"] },
+        "icon": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "category", "level", "description", "order", "isPublic", "updatedAt"]
+    },
+    "CodingProfile": {
+      "title": "CodingProfile",
+      "description": "Problem-solving platform profile card.",
+      "type": "object",
+      "properties": {
+        "platform": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "username": { "type": "string", "maxLength": 100 },
+        "profileUrl": { "type": "string", "maxLength": 400 },
+        "order": { "type": "integer" },
+        "isPublic": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["platform", "username", "profileUrl", "order", "isPublic", "updatedAt"]
+    },
+    "ProjectItem": {
+      "title": "ProjectItem",
+      "description": "Portfolio project entry with full structured case study fields.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "shortDescription": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "fullDetails": { "type": "string", "maxLength": 3000 },
+        "technologies": { "type": "array" },
+        "status": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "githubUrl": { "type": "string", "maxLength": 400 },
+        "liveUrl": { "type": "string", "maxLength": 400 },
+        "imageUrl": { "type": "string", "maxLength": 1000 },
+        "featured": { "type": "boolean" },
+        "order": { "type": "integer" },
+        "isPublic": { "type": "boolean" },
+        "overview": { "type": "string", "maxLength": 1500 },
+        "problemStatement": { "type": "string", "maxLength": 1500 },
+        "solution": { "type": "string", "maxLength": 1500 },
+        "keyFeatures": { "type": "array" },
+        "roleIntro": { "type": "string", "maxLength": 200 },
+        "roleContributions": { "type": "array" },
+        "challengesAndLearning": { "type": "array" },
+        "statusDetail": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "title",
+        "shortDescription",
+        "fullDetails",
+        "technologies",
+        "status",
+        "githubUrl",
+        "liveUrl",
+        "imageUrl",
+        "featured",
+        "order",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EducationProfile": {
+      "title": "EducationProfile",
+      "description": "School and college education records.",
+      "type": "object",
+      "properties": {
+        "tenthSchoolName": { "type": "string", "maxLength": 200 },
+        "tenthPercentage": { "type": "string", "maxLength": 30 },
+        "tenthMarksheetUrl": { "type": "string", "maxLength": 1000 },
+        "tenthMarksheetName": { "type": "string", "maxLength": 160 },
+        "twelfthSchoolName": { "type": "string", "maxLength": 200 },
+        "twelfthPercentage": { "type": "string", "maxLength": 30 },
+        "twelfthMarksheetUrl": { "type": "string", "maxLength": 1000 },
+        "twelfthMarksheetName": { "type": "string", "maxLength": 160 },
+        "collegeName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "collegeLocation": { "type": "string", "maxLength": 160 },
+        "degree": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "duration": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "currentYear": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "currentCgpa": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenthSchoolName",
+        "tenthPercentage",
+        "tenthMarksheetUrl",
+        "tenthMarksheetName",
+        "twelfthSchoolName",
+        "twelfthPercentage",
+        "twelfthMarksheetUrl",
+        "twelfthMarksheetName",
+        "collegeName",
+        "degree",
+        "duration",
+        "currentYear",
+        "currentCgpa",
+        "updatedAt"
+      ]
+    },
+    "SemesterRecord": {
+      "title": "SemesterRecord",
+      "description": "Semester-wise academic record and marksheet.",
+      "type": "object",
+      "properties": {
+        "semesterNumber": { "type": "integer" },
+        "sgpa": { "type": "string", "maxLength": 30 },
+        "marksheetUrl": { "type": "string", "maxLength": 1000 },
+        "marksheetName": { "type": "string", "maxLength": 160 },
+        "isPublic": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["semesterNumber", "sgpa", "marksheetUrl", "marksheetName", "isPublic", "updatedAt"]
+    },
+    "CertificateItem": {
+      "title": "CertificateItem",
+      "description": "Certificates, achievements, and workshops.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "category": { "type": "string", "enum": ["certificate", "achievement", "workshop"] },
+        "organization": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "issueDate": { "type": "string", "maxLength": 60 },
+        "fileUrl": { "type": "string", "maxLength": 1000 },
+        "certificateUrl": { "type": "string", "maxLength": 1000 },
+        "description": { "type": "string", "maxLength": 600 },
+        "isPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "title",
+        "category",
+        "organization",
+        "issueDate",
+        "fileUrl",
+        "certificateUrl",
+        "description",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ResumeDocument": {
+      "title": "ResumeDocument",
+      "description": "Active resume PDF metadata.",
+      "type": "object",
+      "properties": {
+        "fileName": { "type": "string", "maxLength": 160 },
+        "fileUrl": { "type": "string", "maxLength": 1000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fileName", "fileUrl", "updatedAt"]
+    },
+    "ContactMessage": {
+      "title": "ContactMessage",
+      "description": "Visitor contact form message stored privately for admin review.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "message": { "type": "string", "minLength": 5, "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "email", "subject", "message", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/portfolioProfile/{profileId}": {
+      "schema": { "$ref": "#/entities/PortfolioProfile" },
+      "description": "Primary portfolio profile document."
+    },
+    "/skills/{skillId}": {
+      "schema": { "$ref": "#/entities/SkillItem" },
+      "description": "Technical, learning, and soft skills."
+    },
+    "/codingProfiles/{profileId}": {
+      "schema": { "$ref": "#/entities/CodingProfile" },
+      "description": "Problem-solving platform cards."
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/ProjectItem" },
+      "description": "Portfolio project items."
+    },
+    "/educationProfile/{eduId}": {
+      "schema": { "$ref": "#/entities/EducationProfile" },
+      "description": "School and college education details."
+    },
+    "/semesters/{semesterId}": {
+      "schema": { "$ref": "#/entities/SemesterRecord" },
+      "description": "Eight semester records."
+    },
+    "/certificates/{certificateId}": {
+      "schema": { "$ref": "#/entities/CertificateItem" },
+      "description": "Certificates, achievements, and workshops."
+    },
+    "/resumeDoc/{resumeId}": {
+      "schema": { "$ref": "#/entities/ResumeDocument" },
+      "description": "Resume PDF reference."
+    },
+    "/contactMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/ContactMessage" },
+      "description": "Private visitor inquiries readable only by admin."
+    }
+  }
+}

@@ -1,0 +1,322 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Shared Hardened Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'arjunselvam0618@gmail.com' ||
+        request.auth.token.email == 'arjun.selvam18@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isSafeStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isSafeUrl(val, maxLen) {
+      return val is string && val.size() <= maxLen && (
+        val == '' ||
+        val.matches('^https://.*') ||
+        val.matches('^http://.*') ||
+        val.matches('^/src/assets/.*')
+      );
+    }
+
+    function isBoundedStringList(listVal, maxItems, maxItemLen) {
+      return listVal is list && listVal.size() <= maxItems && (
+        listVal.size() == 0 ||
+        (listVal[0] is string && listVal[0].size() <= maxItemLen)
+      );
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidPortfolioProfile(data) {
+      return data.keys().hasAll([
+        'name', 'role', 'headline', 'intro', 'bio', 'location', 'email',
+        'githubUrl', 'linkedinUrl', 'avatarUrl', 'careerGoals', 'availability',
+        'technicalInterests', 'strengths', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'name', 'role', 'headline', 'intro', 'bio', 'location', 'email',
+        'githubUrl', 'linkedinUrl', 'avatarUrl', 'careerGoals', 'availability',
+        'technicalInterests', 'strengths', 'primaryCtaLabel', 'primaryCtaTarget',
+        'secondaryCtaLabel', 'secondaryCtaTarget', 'heroCohortLabel',
+        'heroHighlightAvailability', 'updatedAt'
+      ]) &&
+      isSafeStr(data.name, 1, 100) &&
+      isSafeStr(data.role, 1, 120) &&
+      isSafeStr(data.headline, 1, 200) &&
+      isSafeStr(data.intro, 1, 800) &&
+      isSafeStr(data.bio, 1, 2000) &&
+      isSafeStr(data.location, 1, 120) &&
+      isSafeStr(data.email, 3, 160) &&
+      isSafeUrl(data.githubUrl, 400) &&
+      isSafeUrl(data.linkedinUrl, 400) &&
+      isSafeUrl(data.avatarUrl, 1000) &&
+      isSafeStr(data.careerGoals, 0, 1000) &&
+      isSafeStr(data.availability, 0, 200) &&
+      isBoundedStringList(data.technicalInterests, 12, 80) &&
+      isBoundedStringList(data.strengths, 12, 80) &&
+      (!('primaryCtaLabel' in data) || isSafeStr(data.primaryCtaLabel, 0, 60)) &&
+      (!('primaryCtaTarget' in data) || data.primaryCtaTarget in ['home', 'about', 'skills', 'learning', 'projects', 'education', 'certificates', 'contact', 'resume']) &&
+      (!('secondaryCtaLabel' in data) || isSafeStr(data.secondaryCtaLabel, 0, 60)) &&
+      (!('secondaryCtaTarget' in data) || data.secondaryCtaTarget in ['resume-download', 'home', 'about', 'skills', 'learning', 'projects', 'education', 'certificates', 'contact', 'resume']) &&
+      (!('heroCohortLabel' in data) || isSafeStr(data.heroCohortLabel, 0, 80)) &&
+      (!('heroHighlightAvailability' in data) || isSafeStr(data.heroHighlightAvailability, 0, 200)) &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidSkillItem(data) {
+      return data.keys().hasAll([
+        'name', 'category', 'level', 'description', 'order', 'isPublic', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'name', 'category', 'level', 'description', 'order', 'isPublic',
+        'subGroup', 'learningCategory', 'learningStatus', 'icon', 'updatedAt'
+      ]) &&
+      isSafeStr(data.name, 1, 100) &&
+      data.category in ['technical', 'learning', 'soft'] &&
+      data.level in ['Beginner', 'Elementary', 'Pre-Intermediate', 'Intermediate', 'Upper-Intermediate', 'Advanced'] &&
+      isSafeStr(data.description, 0, 300) &&
+      data.order is int && data.order >= 0 && data.order <= 500 &&
+      data.isPublic is bool &&
+      (!('subGroup' in data) || data.subGroup in ['languages', 'frontend', 'database', 'other']) &&
+      (!('learningCategory' in data) || isSafeStr(data.learningCategory, 0, 80)) &&
+      (!('learningStatus' in data) || data.learningStatus in ['Currently Exploring', 'Completed']) &&
+      (!('icon' in data) || isSafeStr(data.icon, 0, 40)) &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidCodingProfile(data) {
+      return data.keys().hasAll([
+        'platform', 'username', 'profileUrl', 'order', 'isPublic', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'platform', 'username', 'profileUrl', 'order', 'isPublic', 'updatedAt'
+      ]) &&
+      isSafeStr(data.platform, 1, 60) &&
+      isSafeStr(data.username, 0, 100) &&
+      isSafeUrl(data.profileUrl, 400) &&
+      data.order is int && data.order >= 0 && data.order <= 100 &&
+      data.isPublic is bool &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidProjectItem(data) {
+      return data.keys().hasAll([
+        'title', 'shortDescription', 'fullDetails', 'technologies', 'status',
+        'githubUrl', 'liveUrl', 'imageUrl', 'featured', 'order', 'isPublic',
+        'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'title', 'shortDescription', 'fullDetails', 'technologies', 'status',
+        'githubUrl', 'liveUrl', 'imageUrl', 'featured', 'order', 'isPublic',
+        'overview', 'problemStatement', 'solution', 'keyFeatures', 'roleIntro',
+        'roleContributions', 'challengesAndLearning', 'statusDetail',
+        'createdAt', 'updatedAt'
+      ]) &&
+      isSafeStr(data.title, 1, 120) &&
+      isSafeStr(data.shortDescription, 1, 500) &&
+      isSafeStr(data.fullDetails, 0, 3000) &&
+      isBoundedStringList(data.technologies, 15, 50) &&
+      isSafeStr(data.status, 1, 60) &&
+      isSafeUrl(data.githubUrl, 400) &&
+      isSafeUrl(data.liveUrl, 400) &&
+      isSafeUrl(data.imageUrl, 1000) &&
+      data.featured is bool &&
+      data.order is int && data.order >= 0 && data.order <= 100 &&
+      data.isPublic is bool &&
+      (!('overview' in data) || isSafeStr(data.overview, 0, 1500)) &&
+      (!('problemStatement' in data) || isSafeStr(data.problemStatement, 0, 1500)) &&
+      (!('solution' in data) || isSafeStr(data.solution, 0, 1500)) &&
+      (!('keyFeatures' in data) || isBoundedStringList(data.keyFeatures, 20, 200)) &&
+      (!('roleIntro' in data) || isSafeStr(data.roleIntro, 0, 200)) &&
+      (!('roleContributions' in data) || isBoundedStringList(data.roleContributions, 20, 200)) &&
+      (!('challengesAndLearning' in data) || isBoundedStringList(data.challengesAndLearning, 20, 200)) &&
+      (!('statusDetail' in data) || isSafeStr(data.statusDetail, 0, 1000)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidEducationProfile(data) {
+      return data.keys().hasAll([
+        'tenthSchoolName', 'tenthPercentage', 'tenthMarksheetUrl', 'tenthMarksheetName',
+        'twelfthSchoolName', 'twelfthPercentage', 'twelfthMarksheetUrl', 'twelfthMarksheetName',
+        'collegeName', 'degree', 'duration', 'currentYear', 'currentCgpa', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'tenthSchoolName', 'tenthPercentage', 'tenthMarksheetUrl', 'tenthMarksheetName',
+        'twelfthSchoolName', 'twelfthPercentage', 'twelfthMarksheetUrl', 'twelfthMarksheetName',
+        'collegeName', 'collegeLocation', 'degree', 'duration', 'currentYear', 'currentCgpa', 'updatedAt'
+      ]) &&
+      isSafeStr(data.tenthSchoolName, 0, 200) &&
+      isSafeStr(data.tenthPercentage, 0, 30) &&
+      isSafeUrl(data.tenthMarksheetUrl, 1000) &&
+      isSafeStr(data.tenthMarksheetName, 0, 160) &&
+      isSafeStr(data.twelfthSchoolName, 0, 200) &&
+      isSafeStr(data.twelfthPercentage, 0, 30) &&
+      isSafeUrl(data.twelfthMarksheetUrl, 1000) &&
+      isSafeStr(data.twelfthMarksheetName, 0, 160) &&
+      isSafeStr(data.collegeName, 1, 200) &&
+      (!('collegeLocation' in data) || isSafeStr(data.collegeLocation, 0, 160)) &&
+      isSafeStr(data.degree, 1, 200) &&
+      isSafeStr(data.duration, 1, 60) &&
+      isSafeStr(data.currentYear, 1, 60) &&
+      isSafeStr(data.currentCgpa, 1, 30) &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidSemesterRecord(data) {
+      return data.keys().hasAll([
+        'semesterNumber', 'sgpa', 'marksheetUrl', 'marksheetName', 'isPublic', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'semesterNumber', 'sgpa', 'marksheetUrl', 'marksheetName', 'isPublic', 'updatedAt'
+      ]) &&
+      data.semesterNumber is int && data.semesterNumber >= 1 && data.semesterNumber <= 8 &&
+      isSafeStr(data.sgpa, 0, 30) &&
+      isSafeUrl(data.marksheetUrl, 1000) &&
+      isSafeStr(data.marksheetName, 0, 160) &&
+      data.isPublic is bool &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidCertificateItem(data) {
+      return data.keys().hasAll([
+        'title', 'category', 'organization', 'issueDate', 'fileUrl',
+        'certificateUrl', 'description', 'isPublic', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'title', 'category', 'organization', 'issueDate', 'fileUrl',
+        'certificateUrl', 'description', 'isPublic', 'createdAt', 'updatedAt'
+      ]) &&
+      isSafeStr(data.title, 1, 160) &&
+      data.category in ['certificate', 'achievement', 'workshop'] &&
+      isSafeStr(data.organization, 1, 160) &&
+      isSafeStr(data.issueDate, 0, 60) &&
+      isSafeUrl(data.fileUrl, 1000) &&
+      isSafeUrl(data.certificateUrl, 1000) &&
+      isSafeStr(data.description, 0, 600) &&
+      data.isPublic is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidResumeDocument(data) {
+      return data.keys().hasAll(['fileName', 'fileUrl', 'updatedAt']) &&
+      data.keys().hasOnly(['fileName', 'fileUrl', 'updatedAt']) &&
+      isSafeStr(data.fileName, 0, 160) &&
+      isSafeUrl(data.fileUrl, 1000) &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidContactMessage(data) {
+      return data.keys().hasAll(['name', 'email', 'subject', 'message', 'createdAt']) &&
+      data.keys().hasOnly(['name', 'email', 'subject', 'message', 'createdAt']) &&
+      isSafeStr(data.name, 1, 120) &&
+      isSafeStr(data.email, 3, 160) &&
+      data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$') &&
+      isSafeStr(data.subject, 1, 160) &&
+      isSafeStr(data.message, 5, 2000) &&
+      data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+    match /admins/{adminUid} {
+      allow get: if isAdmin() && isValidId(adminUid);
+      allow list, create, update, delete: if false;
+    }
+
+    match /portfolioProfile/{profileId} {
+      allow get: if isValidId(profileId);
+      allow list: if false;
+      allow create: if isAdmin() && isValidId(profileId) && isValidPortfolioProfile(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(profileId) && isValidPortfolioProfile(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(profileId);
+    }
+
+    match /skills/{skillId} {
+      allow get: if isValidId(skillId);
+      allow list: if existing().isPublic == true || isAdmin();
+      allow create: if isAdmin() && isValidId(skillId) && isValidSkillItem(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(skillId) && isValidSkillItem(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(skillId);
+    }
+
+    match /codingProfiles/{profileId} {
+      allow get: if isValidId(profileId);
+      allow list: if existing().isPublic == true || isAdmin();
+      allow create: if isAdmin() && isValidId(profileId) && isValidCodingProfile(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(profileId) && isValidCodingProfile(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(profileId);
+    }
+
+    match /projects/{projectId} {
+      allow get: if isValidId(projectId);
+      allow list: if existing().isPublic == true || isAdmin();
+      allow create: if isAdmin() && isValidId(projectId) && isValidProjectItem(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(projectId) && isValidProjectItem(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(projectId);
+    }
+
+    match /educationProfile/{eduId} {
+      allow get: if isValidId(eduId);
+      allow list: if false;
+      allow create: if isAdmin() && isValidId(eduId) && isValidEducationProfile(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(eduId) && isValidEducationProfile(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(eduId);
+    }
+
+    match /semesters/{semesterId} {
+      allow get: if isValidId(semesterId);
+      allow list: if existing().isPublic == true || isAdmin();
+      allow create: if isAdmin() && isValidId(semesterId) && isValidSemesterRecord(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(semesterId) && isValidSemesterRecord(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(semesterId);
+    }
+
+    match /certificates/{certificateId} {
+      allow get: if isValidId(certificateId);
+      allow list: if existing().isPublic == true || isAdmin();
+      allow create: if isAdmin() && isValidId(certificateId) && isValidCertificateItem(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(certificateId) && isValidCertificateItem(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(certificateId);
+    }
+
+    match /resumeDoc/{resumeId} {
+      allow get: if isValidId(resumeId);
+      allow list: if false;
+      allow create: if isAdmin() && isValidId(resumeId) && isValidResumeDocument(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(resumeId) && isValidResumeDocument(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(resumeId);
+    }
+
+    match /contactMessages/{messageId} {
+      allow get: if isAdmin() && isValidId(messageId);
+      allow list: if isAdmin() && existing().createdAt is timestamp;
+      allow create: if isValidId(messageId) && isValidContactMessage(incoming()) && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(messageId);
+    }
+  }
+}
