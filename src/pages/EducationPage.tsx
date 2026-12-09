@@ -57,6 +57,7 @@ interface MarksheetControlsProps {
   busy?: boolean;
   error?: string | null;
   compact?: boolean;
+  onRequestUpload: (triggerPicker: () => void) => void;
   onUpload: (slotId: string, file: File) => void;
   onView: (slotId: string, label: string) => void;
   onDownload: (slotId: string) => void;
@@ -70,6 +71,7 @@ const MarksheetControls: React.FC<MarksheetControlsProps> = ({
   busy = false,
   error,
   compact = false,
+  onRequestUpload,
   onUpload,
   onView,
   onDownload,
@@ -136,7 +138,7 @@ const MarksheetControls: React.FC<MarksheetControlsProps> = ({
             <button
               type="button"
               disabled={busy}
-              onClick={() => inputRef.current?.click()}
+              onClick={() => onRequestUpload(() => inputRef.current?.click())}
               className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-full border border-[#D6CABB] bg-[#FFFDF9] text-[#2C1E16] hover:border-[#8F6D36] hover:text-[#8F6D36] disabled:opacity-50 transition-colors whitespace-nowrap"
             >
               <RefreshCw className="w-3.5 h-3.5 shrink-0" />
@@ -170,7 +172,7 @@ const MarksheetControls: React.FC<MarksheetControlsProps> = ({
           <button
             type="button"
             disabled={busy}
-            onClick={() => inputRef.current?.click()}
+            onClick={() => onRequestUpload(() => inputRef.current?.click())}
             className="inline-flex items-center justify-center gap-1.5 w-full px-4 py-2 text-xs font-medium rounded-full border border-[#D6CABB] bg-[#FFFDF9] text-[#2C1E16] hover:border-[#2C1E16] hover:bg-[#F3EDE2]/60 disabled:opacity-50 transition-colors whitespace-nowrap"
           >
             <Upload className="w-3.5 h-3.5 shrink-0 text-[#8F6D36]" />
@@ -193,8 +195,16 @@ const MarksheetControls: React.FC<MarksheetControlsProps> = ({
 };
 
 export const EducationPage: React.FC = () => {
-  const { education, semesters, isAdmin, updateEducation, updateSemester, showToast } =
-    usePortfolio();
+  const {
+    education,
+    semesters,
+    isEditVerified,
+    requestOwnerAction,
+    assertOwner,
+    updateEducation,
+    updateSemester,
+    showToast,
+  } = usePortfolio();
 
   const [marksheets, setMarksheets] = useState<Record<string, MarksheetMetadata>>({});
   const [storageReady, setStorageReady] = useState(false);
@@ -256,6 +266,7 @@ export const EducationPage: React.FC = () => {
 
   useEffect(() => {
     let active = true;
+    setStorageReady(false);
     listPrivateMarksheets()
       .then((records) => {
         if (active) {
@@ -265,6 +276,7 @@ export const EducationPage: React.FC = () => {
       })
       .catch(() => {
         if (active) {
+          setMarksheets({});
           setStorageReady(true);
         }
       });
@@ -311,10 +323,11 @@ export const EducationPage: React.FC = () => {
       });
 
       try {
+        assertOwner();
         const hadExisting = Boolean(marksheets[slotId]);
         const saved = await savePrivateMarksheet(slotId, file);
         setMarksheets((prev) => ({ ...prev, [slotId]: saved }));
-        showToast(hadExisting ? 'Marksheet replaced privately.' : 'Marksheet uploaded privately.');
+        showToast(hadExisting ? 'Marksheet replaced successfully.' : 'Marksheet uploaded successfully.');
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unable to upload marksheet.';
         setSlotErrors((prev) => ({ ...prev, [slotId]: msg }));
@@ -322,7 +335,7 @@ export const EducationPage: React.FC = () => {
         setBusySlotId(null);
       }
     },
-    [marksheets, showToast],
+    [assertOwner, marksheets, showToast],
   );
 
   const handleViewMarksheet = useCallback(async (slotId: string, title: string) => {
@@ -338,7 +351,7 @@ export const EducationPage: React.FC = () => {
       if (!record) {
         setSlotErrors((prev) => ({
           ...prev,
-          [slotId]: 'Marksheet file could not be found in private storage.',
+          [slotId]: 'Marksheet file could not be found in storage.',
         }));
         return;
       }
@@ -353,7 +366,7 @@ export const EducationPage: React.FC = () => {
           mimeType: record.mimeType,
           sizeBytes: record.sizeBytes ?? 0,
           errorMessage:
-            'This stored marksheet appears empty or unavailable in private storage. Use Replace to upload a valid file.',
+            'This stored marksheet appears empty or unavailable in storage. Use Replace to upload a valid file.',
         });
         return;
       }
@@ -400,7 +413,7 @@ export const EducationPage: React.FC = () => {
       if (!record) {
         setSlotErrors((prev) => ({
           ...prev,
-          [slotId]: 'Marksheet file could not be found in private storage.',
+          [slotId]: 'Marksheet file could not be found in storage.',
         }));
         return;
       }
@@ -425,6 +438,7 @@ export const EducationPage: React.FC = () => {
     if (!deleteTarget) return;
     setDeleting(true);
     try {
+      assertOwner();
       await deletePrivateMarksheet(deleteTarget.slotId);
       setMarksheets((prev) => {
         const next = { ...prev };
@@ -443,7 +457,7 @@ export const EducationPage: React.FC = () => {
     } finally {
       setDeleting(false);
     }
-  }, [closeViewer, deleteTarget, showToast, viewer]);
+  }, [assertOwner, closeViewer, deleteTarget, showToast, viewer]);
 
   const handleSaveCollegeStanding = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -510,10 +524,10 @@ export const EducationPage: React.FC = () => {
             <GraduationCap className="w-5 h-5 text-[#B89352]" />
             <h2 className="font-display text-2xl font-bold text-[#2C1E16]">College Education</h2>
           </div>
-          {isAdmin && (
-            <button
-              type="button"
-              onClick={() => {
+          <button
+            type="button"
+            onClick={() =>
+              requestOwnerAction(() => {
                 setEduDraft({
                   ...education,
                   collegeName,
@@ -523,13 +537,13 @@ export const EducationPage: React.FC = () => {
                   twelfthSchoolName,
                 });
                 setEditingCollege(true);
-              }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-full border border-[#D6CABB] bg-[#FFFDF9] text-[#2C1E16] hover:border-[#2C1E16] transition-colors self-start sm:self-auto"
-            >
-              <Edit3 className="w-3.5 h-3.5" />
-              Edit Education
-            </button>
-          )}
+              })
+            }
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-full border border-[#D6CABB] bg-[#FFFDF9] text-[#2C1E16] hover:border-[#2C1E16] transition-colors self-start sm:self-auto"
+          >
+            <Edit3 className="w-3.5 h-3.5" />
+            Edit Education
+          </button>
         </div>
 
         <div className="rounded-2xl border border-[#E3DACD] bg-[#FFFDF9] p-6 sm:p-8 shadow-[0_8px_30px_rgba(44,30,22,0.03)]">
@@ -612,7 +626,7 @@ export const EducationPage: React.FC = () => {
           <div className="flex items-center gap-3 text-xs text-[#726155] font-mono tabular-nums">
             <span className="inline-flex items-center gap-1.5 text-[#8F6D36]">
               <Lock className="w-3.5 h-3.5" />
-              Private Storage
+              Public Documents · Verified Edit Only
             </span>
             <span aria-hidden="true">·</span>
             <span>
@@ -650,7 +664,7 @@ export const EducationPage: React.FC = () => {
                   </div>
 
                   <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="text-[#8A786B]">Status</span>
+                    <span className="text-[#8A786B]">Marksheet</span>
                     <span className={meta ? 'font-medium text-[#8F6D36]' : 'text-[#726155]'}>
                       {meta ? 'Uploaded' : 'Not Uploaded'}
                     </span>
@@ -665,22 +679,21 @@ export const EducationPage: React.FC = () => {
                     busy={busySlotId === sem.id}
                     error={slotErrors[sem.id]}
                     compact
+                    onRequestUpload={(triggerPicker) => requestOwnerAction(triggerPicker)}
                     onUpload={(id, file) => void handleUploadMarksheet(id, file)}
                     onView={(id, label) => void handleViewMarksheet(id, label)}
                     onDownload={(id) => void handleDownloadMarksheet(id)}
-                    onRequestDelete={(target) => setDeleteTarget(target)}
+                    onRequestDelete={(target) => requestOwnerAction(() => setDeleteTarget(target))}
                   />
 
-                  {isAdmin && (
-                    <button
-                      type="button"
-                      onClick={() => setEditingSem(sem)}
-                      className="inline-flex items-center justify-center gap-1.5 w-full px-3 py-1.5 text-[11px] font-medium rounded-full border border-[#E3DACD] text-[#726155] hover:text-[#2C1E16] hover:border-[#D6CABB] transition-colors"
-                    >
-                      <Edit3 className="w-3 h-3" />
-                      Edit SGPA
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => requestOwnerAction(() => setEditingSem(sem))}
+                    className="inline-flex items-center justify-center gap-1.5 w-full px-3 py-1.5 text-[11px] font-medium rounded-full border border-[#E3DACD] text-[#726155] hover:text-[#2C1E16] hover:border-[#D6CABB] transition-colors"
+                  >
+                    <Edit3 className="w-3 h-3" />
+                    Edit SGPA
+                  </button>
                 </div>
               </article>
             );
@@ -701,7 +714,7 @@ export const EducationPage: React.FC = () => {
             <h2 className="font-display text-2xl font-bold text-[#2C1E16]">School Education</h2>
           </div>
           <p className="text-xs text-[#726155]">
-            Secondary and higher secondary school board results and private marksheet storage.
+            Secondary and higher secondary school board results and academic marksheet documents.
           </p>
         </div>
 
@@ -736,10 +749,11 @@ export const EducationPage: React.FC = () => {
               meta={marksheets['tenth']}
               busy={busySlotId === 'tenth'}
               error={slotErrors['tenth']}
+              onRequestUpload={(triggerPicker) => requestOwnerAction(triggerPicker)}
               onUpload={(id, file) => void handleUploadMarksheet(id, file)}
               onView={(id, label) => void handleViewMarksheet(id, label)}
               onDownload={(id) => void handleDownloadMarksheet(id)}
-              onRequestDelete={(target) => setDeleteTarget(target)}
+              onRequestDelete={(target) => requestOwnerAction(() => setDeleteTarget(target))}
             />
           </article>
 
@@ -773,10 +787,11 @@ export const EducationPage: React.FC = () => {
               meta={marksheets['twelfth']}
               busy={busySlotId === 'twelfth'}
               error={slotErrors['twelfth']}
+              onRequestUpload={(triggerPicker) => requestOwnerAction(triggerPicker)}
               onUpload={(id, file) => void handleUploadMarksheet(id, file)}
               onView={(id, label) => void handleViewMarksheet(id, label)}
               onDownload={(id) => void handleDownloadMarksheet(id)}
-              onRequestDelete={(target) => setDeleteTarget(target)}
+              onRequestDelete={(target) => requestOwnerAction(() => setDeleteTarget(target))}
             />
           </article>
         </div>
@@ -911,7 +926,7 @@ export const EducationPage: React.FC = () => {
 
       {/* Delete Confirmation Dialog */}
       <AnimatePresence>
-        {deleteTarget && (
+        {deleteTarget && isEditVerified && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -946,7 +961,7 @@ export const EducationPage: React.FC = () => {
                   <span className="font-medium text-[#2C1E16] break-all">
                     {deleteTarget.fileName}
                   </span>
-                  ? This permanently removes the marksheet from private browser storage.
+                  ? This permanently removes the marksheet from portfolio storage.
                 </p>
               </div>
 
@@ -975,7 +990,7 @@ export const EducationPage: React.FC = () => {
       </AnimatePresence>
 
       {/* Admin College Education Modal */}
-      {editingCollege && isAdmin && (
+      {editingCollege && isEditVerified && (
         <div
           role="dialog"
           aria-modal="true"
@@ -1105,7 +1120,7 @@ export const EducationPage: React.FC = () => {
       )}
 
       {/* Admin Semester SGPA Modal */}
-      {editingSem && isAdmin && (
+      {editingSem && isEditVerified && (
         <div
           role="dialog"
           aria-modal="true"

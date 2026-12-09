@@ -79,7 +79,8 @@ const SubjectIcon: React.FC<{ icon?: string; name: string }> = ({ icon, name }) 
 };
 
 export const LearningPage: React.FC = () => {
-  const { skills, isAdmin, upsertSkill, removeSkill, showToast } = usePortfolio();
+  const { skills, isEditVerified, requestOwnerAction, upsertSkill, removeSkill, showToast } =
+    usePortfolio();
   const [editing, setEditing] = useState<SkillItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<SkillItem | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -191,16 +192,14 @@ export const LearningPage: React.FC = () => {
           </p>
         </div>
 
-        {isAdmin && (
-          <button
-            type="button"
-            onClick={() => openEditor()}
-            className="inline-flex items-center gap-1.5 px-5 py-2.5 text-xs font-medium rounded-full bg-[#2C1E16] text-[#FBF8F3] hover:bg-[#3E2B20] transition-colors self-start sm:self-auto whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Add Learning
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => requestOwnerAction(() => openEditor())}
+          className="inline-flex items-center gap-1.5 px-5 py-2.5 text-xs font-medium rounded-full bg-[#2C1E16] text-[#FBF8F3] hover:bg-[#3E2B20] transition-colors self-start sm:self-auto whitespace-nowrap"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          Add Learning
+        </button>
       </div>
 
       <section className="space-y-6">
@@ -239,26 +238,24 @@ export const LearningPage: React.FC = () => {
                       </div>
                     </div>
 
-                    {isAdmin && (
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => openEditor(subject)}
-                          aria-label={`Edit ${subject.name}`}
-                          className="p-1.5 text-[#8A786B] hover:text-[#2C1E16] transition-colors"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setDeleteTarget(subject)}
-                          aria-label={`Delete ${subject.name}`}
-                          className="p-1.5 text-[#8A786B] hover:text-[#8E3B2E] transition-colors"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    )}
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => requestOwnerAction(() => openEditor(subject))}
+                        aria-label={`Edit ${subject.name}`}
+                        className="p-1.5 text-[#8A786B] hover:text-[#2C1E16] transition-colors"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => requestOwnerAction(() => setDeleteTarget(subject))}
+                        aria-label={`Delete ${subject.name}`}
+                        className="p-1.5 text-[#8A786B] hover:text-[#8E3B2E] transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
 
                   <h3 className="font-display text-xl font-semibold text-[#2C1E16] leading-snug">
@@ -288,7 +285,7 @@ export const LearningPage: React.FC = () => {
       </section>
 
       {/* Owner-Only Add/Edit Learning Modal */}
-      {editing && isAdmin && (
+      {editing && isEditVerified && (
         <div
           role="dialog"
           aria-modal="true"
@@ -428,7 +425,7 @@ export const LearningPage: React.FC = () => {
       )}
 
       {/* Owner-Only Delete Learning Confirmation Dialog */}
-      {deleteTarget && isAdmin && (
+      {deleteTarget && isEditVerified && (
         <div
           role="alertdialog"
           aria-modal="true"

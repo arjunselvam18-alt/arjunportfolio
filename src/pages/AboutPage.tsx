@@ -47,7 +47,8 @@ export const AboutPage: React.FC = () => {
     education,
     skills,
     projects,
-    isAdmin,
+    isEditVerified,
+    requestOwnerAction,
     updateProfile,
     navigateTo,
     showToast,
@@ -127,16 +128,14 @@ export const AboutPage: React.FC = () => {
                 <span>Get to know me · {profile.location}</span>
               </div>
 
-              {isAdmin && (
-                <button
-                  type="button"
-                  onClick={openEditor}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-full border border-[#D6CABB] bg-[#FFFDF9] text-[#2C1E16] hover:border-[#2C1E16] transition-colors"
-                >
-                  <Edit3 className="w-3.5 h-3.5" />
-                  Edit About Details
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => requestOwnerAction(openEditor)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-full border border-[#D6CABB] bg-[#FFFDF9] text-[#2C1E16] hover:border-[#2C1E16] transition-colors"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                Edit About Details
+              </button>
             </div>
 
             <h1 className="font-display text-4xl sm:text-5xl font-bold tracking-tight text-[#2C1E16] leading-[1.08]">
@@ -389,7 +388,7 @@ export const AboutPage: React.FC = () => {
       </section>
 
       {/* Owner-Only Edit About Details Modal */}
-      {editing && isAdmin && (
+      {editing && isEditVerified && (
         <div
           role="dialog"
           aria-modal="true"

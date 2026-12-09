@@ -6,9 +6,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
 import {
-  ADMIN_OWNER_EMAILS,
   DEFAULT_CERTIFICATES,
   DEFAULT_CODING_PROFILES,
   DEFAULT_EDUCATION,
@@ -18,7 +16,18 @@ import {
   DEFAULT_SEMESTERS,
   DEFAULT_SKILLS,
 } from '../data/defaultPortfolio';
-import { auth, googleProvider } from '../lib/firebase';
+import {
+  changeOwnerPasswordOnServer,
+  claimInitialOwnerPasswordOnServer,
+  clearOwnerSessionToken,
+  fetchOwnerAuthStatus,
+  getOwnerSessionToken,
+  logoutOwnerOnServer,
+  OWNER_EMAIL,
+  OwnerAuthStatus,
+  setOwnerSessionToken,
+  verifyOwnerOnServer,
+} from '../lib/ownerAuth';
 import {
   deleteCertificateItem,
   deleteContactMessage,
@@ -26,7 +35,7 @@ import {
   deleteSkillItem,
   fetchAdminContactMessages,
   fetchPublicPortfolioData,
-  saveCertificateItem,
+  migrateLocalDocumentsToServer,
   saveCodingProfile,
   saveEducationProfile,
   savePortfolioProfile,
@@ -34,19 +43,21 @@ import {
   saveResumeDocument,
   saveSemesterRecord,
   saveSkillItem,
-  seedInitialPortfolioToFirestore,
+  seedInitialPortfolioToServer,
   submitContactMessage,
-  uploadPortfolioFile,
 } from '../services/portfolioService';
 import {
   deletePrivateResumePhoto,
   getPrivateResumePhoto,
+  getPublicResumeStatus,
   markPrivateResumePhotoDeleted,
   PrivateResumePhotoRecord,
   savePrivateResumePhoto,
+  setResumeVisibility,
   validateProfilePhoto,
 } from '../services/resumeStorage';
 import {
+  AppRoute,
   CertificateItem,
   CodingProfile,
   ContactMessage,
@@ -72,30 +83,72 @@ const VALID_PAGES: PageId[] = [
   'resume',
 ];
 
-function normalizePageId(raw: string): PageId | null {
-  const cleaned = raw.replace(/^#/, '').trim().toLowerCase();
-  if (cleaned === 'profile') return 'resume';
-  return VALID_PAGES.includes(cleaned as PageId) ? (cleaned as PageId) : null;
+function normalizeRouteFromLocation(): AppRoute {
+  if (typeof window === 'undefined') return 'home';
+
+  const pathname = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+  const hashRaw = window.location.hash.replace(/^#/, '').trim().toLowerCase();
+
+  if (pathname === '/admin/login' || pathname === '/admin') {
+    return 'admin-login';
+  }
+  if (pathname === '/admin/dashboard') {
+    return 'admin-dashboard';
+  }
+
+  if (hashRaw === 'admin/login' || hashRaw === 'admin-login') return 'admin-login';
+  if (hashRaw === 'admin/dashboard' || hashRaw === 'admin-dashboard') return 'admin-dashboard';
+  if (hashRaw === 'profile') return 'resume';
+
+  if (VALID_PAGES.includes(hashRaw as PageId)) {
+    return hashRaw as PageId;
+  }
+
+  const pathPage = pathname.replace(/^\//, '');
+  if (pathPage === 'profile') return 'resume';
+  if (VALID_PAGES.includes(pathPage as PageId)) {
+    return pathPage as PageId;
+  }
+
+  return 'home';
 }
 
-function getInitialPage(): PageId {
-  return normalizePageId(window.location.hash) ?? 'home';
+function getRouteUrl(route: AppRoute): string {
+  if (route === 'admin-login') return '/admin/login';
+  if (route === 'admin-dashboard') return '/admin/dashboard';
+  if (route === 'home') return '/#home';
+  return `/#${route}`;
 }
 
 interface PortfolioContextValue {
+  activeRoute: AppRoute;
   activePage: PageId;
-  navigateTo: (page: PageId) => void;
+  navigateTo: (route: AppRoute) => void;
   isLoading: boolean;
   hasRemoteProfile: boolean;
 
-  // Auth & Owner state
+  // Auth & Owner Verification state (15-minute in-memory edit window)
   authReady: boolean;
-  user: User | null;
+  authStatus: OwnerAuthStatus;
+  ownerEmail: string | null;
   isAdmin: boolean;
+  isEditVerified: boolean;
+  editVerifiedUntil: number | null;
+  editSessionRemainingMs: number;
+  verificationModalOpen: boolean;
   adminAuthNotice: string | null;
-  signInAsAdmin: () => Promise<void>;
+  refreshAuthStatus: () => Promise<void>;
+  signInOwner: (email: string, password: string) => Promise<void>;
+  claimOwnerPassword: (email: string, password: string) => Promise<void>;
+  verifyOwnerPasscode: (password: string) => Promise<void>;
+  changeOwnerPassword: (currentPassword: string, newPassword: string) => Promise<void>;
+  requestOwnerAction: (action: () => void) => void;
+  openVerificationModal: () => void;
+  closeVerificationModal: () => void;
+  lockEditSession: () => Promise<void>;
   signOutAdmin: () => Promise<void>;
   clearAdminNotice: () => void;
+  assertOwner: () => void;
 
   // Portfolio Data
   profile: PortfolioProfile;
@@ -108,6 +161,8 @@ interface PortfolioContextValue {
   semesters: SemesterRecord[];
   certificates: CertificateItem[];
   resume: ResumeDocument;
+  resumeExists: boolean;
+  resumeIsPublic: boolean;
   messages: ContactMessage[];
 
   // Toast feedback
@@ -117,6 +172,12 @@ interface PortfolioContextValue {
   // Admin & Visitor Actions
   refreshPortfolio: () => Promise<void>;
   initializeDatabase: () => Promise<void>;
+  migrateLocalData: () => Promise<{
+    marksheets: number;
+    resume: boolean;
+    photo: boolean;
+    credentials: number;
+  }>;
   updateProfile: (next: PortfolioProfile) => Promise<void>;
   uploadProfilePhoto: (file: File) => Promise<void>;
   deleteProfilePhoto: () => Promise<void>;
@@ -130,6 +191,8 @@ interface PortfolioContextValue {
   upsertCertificate: (cert: CertificateItem) => Promise<void>;
   removeCertificate: (id: string) => Promise<void>;
   updateResume: (resume: ResumeDocument) => Promise<void>;
+  toggleResumeVisibility: (isPublic: boolean) => Promise<void>;
+  refreshResumeStatus: () => Promise<void>;
   sendContactInquiry: (payload: {
     name: string;
     email: string;
@@ -142,13 +205,27 @@ interface PortfolioContextValue {
 
 const PortfolioContext = createContext<PortfolioContextValue | null>(null);
 
+const INITIAL_AUTH_STATUS: OwnerAuthStatus = {
+  ownerEmail: OWNER_EMAIL,
+  configured: false,
+  canClaimFirstRun: false,
+  source: 'unconfigured',
+};
+
 export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [activePage, setActivePage] = useState<PageId>(getInitialPage);
+  const [activeRoute, setActiveRoute] = useState<AppRoute>(normalizeRouteFromLocation);
   const [isLoading, setIsLoading] = useState(true);
   const [hasRemoteProfile, setHasRemoteProfile] = useState(false);
 
   const [authReady, setAuthReady] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
+  const [authStatus, setAuthStatus] = useState<OwnerAuthStatus>(INITIAL_AUTH_STATUS);
+  const [ownerEmail, setOwnerEmail] = useState<string | null>(null);
+  const [editVerifiedUntil, setEditVerifiedUntil] = useState<number | null>(null);
+  const [editSessionRemainingMs, setEditSessionRemainingMs] = useState<number>(0);
+  const [verificationModalOpen, setVerificationModalOpen] = useState(false);
+  const ownerEmailRef = useRef<string | null>(null);
+  const editVerifiedUntilRef = useRef<number | null>(null);
+  const pendingActionRef = useRef<(() => void) | null>(null);
   const [adminAuthNotice, setAdminAuthNotice] = useState<string | null>(null);
 
   const [profile, setProfile] = useState<PortfolioProfile>(DEFAULT_PROFILE);
@@ -166,15 +243,20 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [semesters, setSemesters] = useState<SemesterRecord[]>(DEFAULT_SEMESTERS);
   const [certificates, setCertificates] = useState<CertificateItem[]>(DEFAULT_CERTIFICATES);
   const [resume, setResume] = useState<ResumeDocument>(DEFAULT_RESUME);
+  const [resumeExists, setResumeExists] = useState(false);
+  const [resumeIsPublic, setResumeIsPublic] = useState(true);
   const [messages, setMessages] = useState<ContactMessage[]>([]);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  const isAdmin = Boolean(
-    user &&
-      user.emailVerified &&
-      user.email &&
-      ADMIN_OWNER_EMAILS.includes(user.email.toLowerCase()),
+  const isEditVerified = Boolean(
+    ownerEmail === OWNER_EMAIL &&
+      getOwnerSessionToken() &&
+      editVerifiedUntil !== null &&
+      editSessionRemainingMs > 0,
   );
+  const isAdmin = ownerEmail === OWNER_EMAIL && isEditVerified;
+  const activePage: PageId =
+    activeRoute === 'admin-login' || activeRoute === 'admin-dashboard' ? 'home' : activeRoute;
 
   const clearProfilePhotoObjectUrl = useCallback(() => {
     if (profilePhotoObjectUrlRef.current) {
@@ -183,7 +265,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   }, []);
 
-  const applyLocalPhotoRecord = useCallback(
+  const applyPhotoRecord = useCallback(
     (record: PrivateResumePhotoRecord) => {
       clearProfilePhotoObjectUrl();
       if (record.deleted || !record.blob) {
@@ -198,7 +280,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         mimeType: record.mimeType,
         sizeBytes: record.sizeBytes,
         updatedAt: record.updatedAt,
-        source: record.cloudUrl ? 'cloud' : 'local',
+        source: record.storagePath ? 'cloud' : 'local',
       });
     },
     [clearProfilePhotoObjectUrl],
@@ -220,122 +302,330 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return () => window.clearTimeout(timer);
   }, [toastMessage]);
 
-  const navigateTo = useCallback((page: PageId) => {
-    const target = normalizePageId(page) ?? 'home';
-    setActivePage(target);
-    window.history.replaceState(null, '', `#${target}`);
+  const navigateTo = useCallback((route: AppRoute) => {
+    setActiveRoute(route);
+    const nextUrl = getRouteUrl(route);
+    window.history.pushState(null, '', nextUrl);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
   useEffect(() => {
-    const onHashChange = () => {
-      const resolved = normalizePageId(window.location.hash);
-      if (resolved) {
-        setActivePage(resolved);
-      }
+    const syncRoute = () => {
+      setActiveRoute(normalizeRouteFromLocation());
     };
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
+    window.addEventListener('popstate', syncRoute);
+    window.addEventListener('hashchange', syncRoute);
+    return () => {
+      window.removeEventListener('popstate', syncRoute);
+      window.removeEventListener('hashchange', syncRoute);
+    };
   }, []);
 
-  const refreshPortfolio = useCallback(async () => {
-    setIsLoading(true);
-    setProfilePhotoLoading(true);
-    try {
-      const localPhoto = await getPrivateResumePhoto().catch(() => null);
-      if (localPhoto) {
-        applyLocalPhotoRecord(localPhoto);
-      }
-
-      const data = await fetchPublicPortfolioData();
-      setProfile(data.profile);
-      setSkills(data.skills);
-      setCodingProfiles(data.codingProfiles);
-      setProjects(data.projects);
-      setEducation(data.education);
-      setSemesters(data.semesters);
-      setCertificates(data.certificates);
-      setResume(data.resume);
-      setHasRemoteProfile(data.hasRemoteProfile);
-
-      if (!localPhoto) {
-        clearProfilePhotoObjectUrl();
-        if (data.profile.avatarUrl) {
-          setProfilePhoto({
-            url: data.profile.avatarUrl,
-            source: data.hasRemoteProfile ? 'cloud' : 'default',
-          });
-        } else {
-          setProfilePhoto({ url: null, source: 'deleted' });
-        }
-      } else if (localPhoto.deleted) {
-        setProfile((prev) => ({ ...prev, avatarUrl: '' }));
-      }
-    } finally {
-      setIsLoading(false);
-      setProfilePhotoLoading(false);
+  // Enforce strict 15-minute in-memory owner editing session timeout
+  useEffect(() => {
+    if (!editVerifiedUntil) {
+      setEditSessionRemainingMs(0);
+      return;
     }
-  }, [applyLocalPhotoRecord, clearProfilePhotoObjectUrl]);
 
-  useEffect(() => {
-    void refreshPortfolio();
-  }, [refreshPortfolio]);
+    const updateRemaining = () => {
+      const remaining = editVerifiedUntil - Date.now();
+      if (remaining <= 0) {
+        editVerifiedUntilRef.current = null;
+        ownerEmailRef.current = null;
+        clearOwnerSessionToken();
+        setEditVerifiedUntil(null);
+        setEditSessionRemainingMs(0);
+        setMessages([]);
+        setOwnerEmail(null);
+        showToast('Owner editing session expired after 15 minutes. Verify again to edit.');
+        return false;
+      }
+      setEditSessionRemainingMs(remaining);
+      return true;
+    };
 
+    if (!updateRemaining()) return;
+
+    const expiryTimer = window.setTimeout(() => {
+      updateRemaining();
+    }, Math.max(0, editVerifiedUntil - Date.now()) + 20);
+
+    const tickInterval = window.setInterval(() => {
+      updateRemaining();
+    }, 15000);
+
+    return () => {
+      window.clearTimeout(expiryTimer);
+      window.clearInterval(tickInterval);
+    };
+  }, [editVerifiedUntil, showToast]);
+
+  // Protect /admin/dashboard strictly in-memory
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
-      setUser(nextUser);
-      setAuthReady(true);
-      if (
-        nextUser &&
-        (!nextUser.emailVerified ||
-          !nextUser.email ||
-          !ADMIN_OWNER_EMAILS.includes(nextUser.email.toLowerCase()))
-      ) {
-        setAdminAuthNotice(
-          `Signed in as ${nextUser.email || 'visitor'}. Editing is restricted to the portfolio owner (${ADMIN_OWNER_EMAILS[1]}).`,
-        );
-      } else {
-        setAdminAuthNotice(null);
+    if (!authReady) return;
+
+    if (activeRoute === 'admin-dashboard' && !isEditVerified) {
+      setActiveRoute('admin-login');
+      window.history.replaceState(null, '', '/admin/login');
+    } else if (activeRoute === 'admin-login' && isEditVerified) {
+      setActiveRoute('admin-dashboard');
+      window.history.replaceState(null, '', '/admin/dashboard');
+    }
+  }, [activeRoute, authReady, isEditVerified]);
+
+  const refreshAuthStatus = useCallback(async () => {
+    try {
+      const status = await fetchOwnerAuthStatus();
+      setAuthStatus(status);
+    } catch {
+      // Keep previous auth status on transient network failure
+    }
+  }, []);
+
+  const refreshResumeStatus = useCallback(async () => {
+    const status = await getPublicResumeStatus().catch(() => ({
+      exists: false,
+      isPublic: true,
+    }));
+    setResumeExists(status.exists);
+    setResumeIsPublic(status.isPublic);
+  }, []);
+
+  const refreshPortfolio = useCallback(
+    async (ownerOverride?: boolean) => {
+      const effectiveOwner = ownerOverride ?? isAdmin;
+      setIsLoading(true);
+      setProfilePhotoLoading(true);
+      try {
+        const [data, photoRec, resumeStatus] = await Promise.all([
+          fetchPublicPortfolioData(effectiveOwner),
+          getPrivateResumePhoto().catch(() => null),
+          getPublicResumeStatus().catch(() => ({ exists: false, isPublic: true })),
+        ]);
+
+        setProfile(data.profile);
+        setSkills(data.skills);
+        setCodingProfiles(data.codingProfiles);
+        setProjects(data.projects);
+        setEducation(data.education);
+        setSemesters(data.semesters);
+        setCertificates(data.certificates);
+        setResume(data.resume);
+        setHasRemoteProfile(data.hasRemoteProfile);
+        setResumeExists(resumeStatus.exists);
+        setResumeIsPublic(resumeStatus.isPublic);
+
+        if (photoRec) {
+          applyPhotoRecord(photoRec);
+          if (photoRec.deleted) {
+            setProfile((prev) => ({ ...prev, avatarUrl: '' }));
+          }
+        } else {
+          clearProfilePhotoObjectUrl();
+          if (data.profile.avatarUrl) {
+            setProfilePhoto({
+              url: data.profile.avatarUrl,
+              source: data.hasRemoteProfile ? 'cloud' : 'default',
+            });
+          } else {
+            setProfilePhoto({ url: null, source: 'deleted' });
+          }
+        }
+      } finally {
+        setIsLoading(false);
+        setProfilePhotoLoading(false);
+      }
+    },
+    [applyPhotoRecord, clearProfilePhotoObjectUrl, isAdmin],
+  );
+
+  // Initialize server auth status and public portfolio on load
+  useEffect(() => {
+    let mounted = true;
+    Promise.all([refreshAuthStatus(), refreshPortfolio(false)]).finally(() => {
+      if (mounted) {
+        setAuthReady(true);
       }
     });
-    return unsubscribe;
+    return () => {
+      mounted = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const signInAsAdmin = useCallback(async () => {
-    setAdminAuthNotice(null);
-    try {
-      const result = await signInWithPopup(auth, googleProvider);
-      const email = result.user.email?.toLowerCase() || '';
-      if (!result.user.emailVerified || !ADMIN_OWNER_EMAILS.includes(email)) {
-        setAdminAuthNotice(
-          `Signed in as ${result.user.email || 'unknown account'}. Read-only visitor access applies because owner privileges are restricted to Arjun Selvam.`,
-        );
-      } else {
-        showToast('Owner session verified. Admin controls unlocked.');
+  const activateVerifiedSession = useCallback(
+    (session: { token: string; expiresAt: number; expiresInMs: number; ownerEmail: string }) => {
+      setOwnerSessionToken(session.token, session.expiresAt);
+      ownerEmailRef.current = session.ownerEmail;
+      editVerifiedUntilRef.current = session.expiresAt;
+      setOwnerEmail(session.ownerEmail);
+      setEditVerifiedUntil(session.expiresAt);
+      setEditSessionRemainingMs(Math.max(0, session.expiresAt - Date.now()));
+    },
+    [],
+  );
+
+  const signInOwner = useCallback(
+    async (email: string, password: string) => {
+      const normalized = email.trim().toLowerCase();
+      if (normalized !== OWNER_EMAIL) {
+        throw new Error('Unauthorized email address. This admin portal is restricted to the portfolio owner.');
       }
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Sign-in cancelled or failed.';
-      setAdminAuthNotice(msg);
+
+      setAdminAuthNotice(null);
+      const session = await verifyOwnerOnServer(password, normalized);
+      activateVerifiedSession(session);
+      showToast('Owner session verified for 15 minutes. Welcome to Admin Dashboard.');
+      navigateTo('admin-dashboard');
+    },
+    [activateVerifiedSession, navigateTo, showToast],
+  );
+
+  const claimOwnerPassword = useCallback(
+    async (email: string, password: string) => {
+      const normalized = email.trim().toLowerCase();
+      if (normalized !== OWNER_EMAIL) {
+        throw new Error('Unauthorized email address. This admin portal is restricted to the portfolio owner.');
+      }
+
+      setAdminAuthNotice(null);
+      const session = await claimInitialOwnerPasswordOnServer(password, normalized);
+      activateVerifiedSession(session);
+      await refreshAuthStatus();
+      setVerificationModalOpen(false);
+      showToast('Owner password configured. Editing unlocked for 15 minutes.');
+
+      const pendingAction = pendingActionRef.current;
+      pendingActionRef.current = null;
+      if (pendingAction) {
+        pendingAction();
+      } else if (activeRoute === 'admin-login') {
+        navigateTo('admin-dashboard');
+      }
+    },
+    [activateVerifiedSession, activeRoute, navigateTo, refreshAuthStatus, showToast],
+  );
+
+  const verifyOwnerPasscode = useCallback(
+    async (password: string) => {
+      if (!password) {
+        throw new Error('Please enter your owner password.');
+      }
+
+      const session = await verifyOwnerOnServer(password, OWNER_EMAIL);
+      activateVerifiedSession(session);
+      setVerificationModalOpen(false);
+      showToast('Owner verified. Editing unlocked for 15 minutes.');
+
+      const pendingAction = pendingActionRef.current;
+      pendingActionRef.current = null;
+      if (pendingAction) {
+        pendingAction();
+      }
+    },
+    [activateVerifiedSession, showToast],
+  );
+
+  const changeOwnerPassword = useCallback(
+    async (currentPassword: string, newPassword: string) => {
+      const session = await changeOwnerPasswordOnServer(currentPassword, newPassword);
+      activateVerifiedSession(session);
+      await refreshAuthStatus();
+      showToast('Owner password updated successfully.');
+    },
+    [activateVerifiedSession, refreshAuthStatus, showToast],
+  );
+
+  const requestOwnerAction = useCallback((action: () => void) => {
+    const verifiedUntil = editVerifiedUntilRef.current;
+    const token = getOwnerSessionToken();
+    const hasActiveSession =
+      ownerEmailRef.current === OWNER_EMAIL &&
+      Boolean(token) &&
+      verifiedUntil !== null &&
+      Date.now() < verifiedUntil;
+
+    if (hasActiveSession) {
+      action();
+      return;
     }
-  }, [showToast]);
+
+    if (verifiedUntil !== null && (Date.now() >= verifiedUntil || !token)) {
+      editVerifiedUntilRef.current = null;
+      ownerEmailRef.current = null;
+      clearOwnerSessionToken();
+      setEditVerifiedUntil(null);
+      setEditSessionRemainingMs(0);
+      setOwnerEmail(null);
+    }
+
+    pendingActionRef.current = action;
+    setVerificationModalOpen(true);
+  }, []);
+
+  const openVerificationModal = useCallback(() => {
+    pendingActionRef.current = null;
+    setVerificationModalOpen(true);
+  }, []);
+
+  const closeVerificationModal = useCallback(() => {
+    pendingActionRef.current = null;
+    setVerificationModalOpen(false);
+  }, []);
 
   const signOutAdmin = useCallback(async () => {
-    await signOut(auth);
+    await logoutOwnerOnServer();
+    pendingActionRef.current = null;
+    editVerifiedUntilRef.current = null;
+    ownerEmailRef.current = null;
+    setEditVerifiedUntil(null);
+    setEditSessionRemainingMs(0);
+    setOwnerEmail(null);
     setMessages([]);
     setAdminAuthNotice(null);
-    showToast('Signed out of owner session.');
-  }, [showToast]);
+    showToast('Owner editing session locked and signed out.');
+    if (activeRoute === 'admin-dashboard') {
+      navigateTo('admin-login');
+    }
+  }, [activeRoute, navigateTo, showToast]);
+
+  const lockEditSession = useCallback(async () => {
+    await signOutAdmin();
+  }, [signOutAdmin]);
 
   const clearAdminNotice = useCallback(() => setAdminAuthNotice(null), []);
 
+  const assertOwner = useCallback(() => {
+    const verifiedUntil = editVerifiedUntilRef.current;
+    const token = getOwnerSessionToken();
+    if (
+      ownerEmailRef.current !== OWNER_EMAIL ||
+      !token ||
+      !verifiedUntil ||
+      Date.now() >= verifiedUntil
+    ) {
+      throw new Error('Owner verification required to modify portfolio content.');
+    }
+  }, []);
+
   const initializeDatabase = useCallback(async () => {
-    await seedInitialPortfolioToFirestore();
-    await refreshPortfolio();
-    showToast('Initial portfolio data synced to Firestore.');
-  }, [refreshPortfolio, showToast]);
+    assertOwner();
+    await seedInitialPortfolioToServer();
+    await refreshPortfolio(true);
+    showToast('Portfolio defaults saved to server storage.');
+  }, [assertOwner, refreshPortfolio, showToast]);
+
+  const migrateLocalData = useCallback(async () => {
+    assertOwner();
+    const summary = await migrateLocalDocumentsToServer();
+    await refreshPortfolio(true);
+    return summary;
+  }, [assertOwner, refreshPortfolio]);
 
   const updateProfile = useCallback(
     async (next: PortfolioProfile) => {
+      assertOwner();
       await savePortfolioProfile(next);
       if (next.avatarUrl !== profile.avatarUrl) {
         await deletePrivateResumePhoto().catch(() => undefined);
@@ -350,45 +640,25 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setHasRemoteProfile(true);
       showToast('Profile details saved.');
     },
-    [clearProfilePhotoObjectUrl, profile.avatarUrl, showToast],
+    [assertOwner, clearProfilePhotoObjectUrl, profile.avatarUrl, showToast],
   );
 
   const uploadProfilePhoto = useCallback(
     async (file: File) => {
+      assertOwner();
       const validation = validateProfilePhoto(file);
       if (!validation.valid) {
         throw new Error(validation.error);
       }
 
       const hadExisting = Boolean(profilePhoto.url);
-      const savedLocal = await savePrivateResumePhoto(file);
-      applyLocalPhotoRecord(savedLocal);
+      const saved = await savePrivateResumePhoto(file);
+      applyPhotoRecord(saved);
 
-      if (isAdmin) {
-        try {
-          const uploaded = await uploadPortfolioFile('profile', file);
-          const nextProfile: PortfolioProfile = { ...profile, avatarUrl: uploaded.url };
-          await savePortfolioProfile(nextProfile);
-          setProfile(nextProfile);
-          setHasRemoteProfile(true);
-          await savePrivateResumePhoto(file, uploaded.url);
-          setProfilePhoto((prev) => ({ ...prev, source: 'cloud' }));
-          showToast(
-            hadExisting
-              ? 'Profile photo replaced across Resume, Home, and About.'
-              : 'Profile photo uploaded across Resume, Home, and About.',
-          );
-          return;
-        } catch (cloudErr) {
-          console.warn('Cloud profile photo sync failed, kept in browser storage:', cloudErr);
-          showToast(
-            hadExisting
-              ? 'Profile photo replaced across Resume, Home, and About (saved locally).'
-              : 'Profile photo uploaded across Resume, Home, and About (saved locally).',
-          );
-          return;
-        }
-      }
+      const nextProfile: PortfolioProfile = { ...profile, avatarUrl: '' };
+      await savePortfolioProfile(nextProfile).catch(() => undefined);
+      setHasRemoteProfile(true);
+      setProfile(nextProfile);
 
       showToast(
         hadExisting
@@ -396,29 +666,25 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           : 'Profile photo uploaded across Resume, Home, and About.',
       );
     },
-    [applyLocalPhotoRecord, isAdmin, profile, profilePhoto.url, showToast],
+    [applyPhotoRecord, assertOwner, profile, profilePhoto.url, showToast],
   );
 
   const deleteProfilePhoto = useCallback(async () => {
+    assertOwner();
     await markPrivateResumePhotoDeleted();
     clearProfilePhotoObjectUrl();
     setProfilePhoto({ url: null, source: 'deleted' });
     setProfile((prev) => ({ ...prev, avatarUrl: '' }));
 
-    if (isAdmin) {
-      try {
-        await savePortfolioProfile({ ...profile, avatarUrl: '' });
-        setHasRemoteProfile(true);
-      } catch (cloudErr) {
-        console.warn('Cloud profile photo deletion sync failed:', cloudErr);
-      }
-    }
+    await savePortfolioProfile({ ...profile, avatarUrl: '' }).catch(() => undefined);
+    setHasRemoteProfile(true);
 
     showToast('Profile photo deleted across Resume, Home, and About.');
-  }, [clearProfilePhotoObjectUrl, isAdmin, profile, showToast]);
+  }, [assertOwner, clearProfilePhotoObjectUrl, profile, showToast]);
 
   const upsertSkill = useCallback(
     async (skill: SkillItem) => {
+      assertOwner();
       await saveSkillItem(skill);
       setSkills((prev) => {
         const exists = prev.some((s) => s.id === skill.id);
@@ -429,31 +695,34 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       });
       showToast(`Saved skill: ${skill.name}`);
     },
-    [showToast],
+    [assertOwner, showToast],
   );
 
   const removeSkill = useCallback(
     async (id: string) => {
+      assertOwner();
       await deleteSkillItem(id);
       setSkills((prev) => prev.filter((s) => s.id !== id));
       showToast('Skill removed.');
     },
-    [showToast],
+    [assertOwner, showToast],
   );
 
   const updateCodingProfile = useCallback(
     async (cp: CodingProfile) => {
+      assertOwner();
       await saveCodingProfile(cp);
       setCodingProfiles((prev) =>
         prev.map((item) => (item.id === cp.id ? cp : item)).sort((a, b) => a.order - b.order),
       );
       showToast(`Updated ${cp.platform} profile.`);
     },
-    [showToast],
+    [assertOwner, showToast],
   );
 
   const upsertProject = useCallback(
     async (project: ProjectItem) => {
+      assertOwner();
       await saveProjectItem(project);
       setProjects((prev) => {
         const exists = prev.some((p) => p.id === project.id);
@@ -464,66 +733,81 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       });
       showToast(`Saved project: ${project.title}`);
     },
-    [showToast],
+    [assertOwner, showToast],
   );
 
   const removeProject = useCallback(
     async (id: string) => {
+      assertOwner();
       await deleteProjectItem(id);
       setProjects((prev) => prev.filter((p) => p.id !== id));
       showToast('Project deleted.');
     },
-    [showToast],
+    [assertOwner, showToast],
   );
 
   const updateEducation = useCallback(
     async (edu: EducationProfile) => {
+      assertOwner();
       await saveEducationProfile(edu);
       setEducation(edu);
       showToast('Education details updated.');
     },
-    [showToast],
+    [assertOwner, showToast],
   );
 
   const updateSemester = useCallback(
     async (sem: SemesterRecord) => {
+      assertOwner();
       await saveSemesterRecord(sem);
       setSemesters((prev) =>
         prev.map((s) => (s.semesterNumber === sem.semesterNumber ? sem : s)),
       );
       showToast(`Semester ${sem.semesterNumber} record saved.`);
     },
-    [showToast],
+    [assertOwner, showToast],
   );
 
   const upsertCertificate = useCallback(
     async (cert: CertificateItem) => {
-      await saveCertificateItem(cert);
+      assertOwner();
       setCertificates((prev) => {
         const exists = prev.some((c) => c.id === cert.id);
         return exists ? prev.map((c) => (c.id === cert.id ? cert : c)) : [cert, ...prev];
       });
       showToast(`Saved entry: ${cert.title}`);
     },
-    [showToast],
+    [assertOwner, showToast],
   );
 
   const removeCertificate = useCallback(
     async (id: string) => {
+      assertOwner();
       await deleteCertificateItem(id);
       setCertificates((prev) => prev.filter((c) => c.id !== id));
       showToast('Certificate entry deleted.');
     },
-    [showToast],
+    [assertOwner, showToast],
   );
 
   const updateResume = useCallback(
     async (nextResume: ResumeDocument) => {
+      assertOwner();
       await saveResumeDocument(nextResume);
       setResume(nextResume);
-      showToast(nextResume.fileUrl ? 'Resume updated.' : 'Resume cleared.');
+      showToast(nextResume.fileName ? 'Resume updated.' : 'Resume cleared.');
     },
-    [showToast],
+    [assertOwner, showToast],
+  );
+
+  const toggleResumeVisibility = useCallback(
+    async (isPublic: boolean) => {
+      assertOwner();
+      await setResumeVisibility(isPublic);
+      setResumeIsPublic(true);
+      showToast('Resume is publicly visible to portfolio visitors.');
+    },
+    [assertOwner, showToast],
   );
 
   const sendContactInquiry = useCallback(
@@ -542,27 +826,43 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const removeAdminMessage = useCallback(
     async (id: string) => {
+      assertOwner();
       await deleteContactMessage(id);
       setMessages((prev) => prev.filter((m) => m.id !== id));
       showToast('Message removed.');
     },
-    [showToast],
+    [assertOwner, showToast],
   );
 
   return (
     <PortfolioContext.Provider
       value={{
+        activeRoute,
         activePage,
         navigateTo,
         isLoading,
         hasRemoteProfile,
         authReady,
-        user,
+        authStatus,
+        ownerEmail,
         isAdmin,
+        isEditVerified,
+        editVerifiedUntil,
+        editSessionRemainingMs,
+        verificationModalOpen,
         adminAuthNotice,
-        signInAsAdmin,
+        refreshAuthStatus,
+        signInOwner,
+        claimOwnerPassword,
+        verifyOwnerPasscode,
+        changeOwnerPassword,
+        requestOwnerAction,
+        openVerificationModal,
+        closeVerificationModal,
+        lockEditSession,
         signOutAdmin,
         clearAdminNotice,
+        assertOwner,
         profile,
         profilePhoto,
         profilePhotoLoading,
@@ -573,11 +873,14 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         semesters,
         certificates,
         resume,
+        resumeExists,
+        resumeIsPublic,
         messages,
         toastMessage,
         showToast,
-        refreshPortfolio,
+        refreshPortfolio: () => refreshPortfolio(),
         initializeDatabase,
+        migrateLocalData,
         updateProfile,
         uploadProfilePhoto,
         deleteProfilePhoto,
@@ -591,6 +894,8 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         upsertCertificate,
         removeCertificate,
         updateResume,
+        toggleResumeVisibility,
+        refreshResumeStatus,
         sendContactInquiry,
         loadAdminMessages,
         removeAdminMessage,

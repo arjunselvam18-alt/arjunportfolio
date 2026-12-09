@@ -3,8 +3,11 @@ import { AnimatePresence, motion } from 'motion/react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Footer } from './components/Footer';
 import { Navbar } from './components/Navbar';
+import { OwnerVerificationModal } from './components/OwnerVerificationModal';
 import { PortfolioProvider, usePortfolio } from './context/PortfolioContext';
 import { AboutPage } from './pages/AboutPage';
+import { AdminDashboardPage } from './pages/AdminDashboardPage';
+import { AdminLoginPage } from './pages/AdminLoginPage';
 import { CertificatesPage } from './pages/CertificatesPage';
 import { ContactPage } from './pages/ContactPage';
 import { EducationPage } from './pages/EducationPage';
@@ -15,10 +18,14 @@ import { ResumePage } from './pages/ResumePage';
 import { SkillsPage } from './pages/SkillsPage';
 
 const PortfolioShell: React.FC = () => {
-  const { activePage, toastMessage } = usePortfolio();
+  const { activeRoute, isAdmin, isEditVerified, toastMessage } = usePortfolio();
 
   const renderPage = () => {
-    switch (activePage) {
+    switch (activeRoute) {
+      case 'admin-login':
+        return <AdminLoginPage />;
+      case 'admin-dashboard':
+        return isAdmin && isEditVerified ? <AdminDashboardPage /> : <AdminLoginPage />;
       case 'home':
         return <HomePage />;
       case 'about':
@@ -49,7 +56,7 @@ const PortfolioShell: React.FC = () => {
       <main className="flex-1 w-full max-w-6xl mx-auto px-6 sm:px-8 pb-16">
         <AnimatePresence mode="wait">
           <motion.div
-            key={activePage}
+            key={activeRoute}
             initial={{ opacity: 0, y: 6 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -4 }}
@@ -61,6 +68,7 @@ const PortfolioShell: React.FC = () => {
       </main>
 
       <Footer />
+      <OwnerVerificationModal />
 
       {toastMessage && (
         <div

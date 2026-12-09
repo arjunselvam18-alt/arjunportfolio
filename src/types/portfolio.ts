@@ -9,6 +9,8 @@ export type PageId =
   | 'contact'
   | 'resume';
 
+export type AppRoute = PageId | 'admin-login' | 'admin-dashboard';
+
 export type SkillLevel =
   | 'Beginner'
   | 'Elementary'

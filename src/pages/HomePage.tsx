@@ -15,6 +15,7 @@ import {
 import { FileAttachmentControl } from '../components/FileAttachmentControl';
 import { usePortfolio } from '../context/PortfolioContext';
 import { isValidPortfolioUrl } from '../services/portfolioService';
+import { getPrivateResume } from '../services/resumeStorage';
 import { HomeSecondaryTarget, PageId, PortfolioProfile } from '../types/portfolio';
 
 const PAGE_TARGET_OPTIONS: { value: PageId; label: string }[] = [
@@ -46,9 +47,10 @@ export const HomePage: React.FC = () => {
     profilePhoto,
     projects,
     education,
-    resume,
+    resumeIsPublic,
     navigateTo,
-    isAdmin,
+    isEditVerified,
+    requestOwnerAction,
     updateProfile,
     showToast,
   } = usePortfolio();
@@ -154,19 +156,24 @@ export const HomePage: React.FC = () => {
     }
   };
 
-  const handleDownloadResume = () => {
-    if (resume.fileUrl) {
-      const link = document.createElement('a');
-      link.href = resume.fileUrl;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      link.download = resume.fileName || 'Arjun_Selvam_Resume.pdf';
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-    } else {
-      navigateTo('resume');
+  const handleDownloadResume = async () => {
+    try {
+      const record = await getPrivateResume();
+      if (record?.blob) {
+        const objectUrl = URL.createObjectURL(record.blob);
+        const link = document.createElement('a');
+        link.href = objectUrl;
+        link.download = record.fileName || 'Arjun_Selvam_Resume.pdf';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+        return;
+      }
+    } catch {
+      // Fallback to Resume page
     }
+    navigateTo('resume');
   };
 
   const handleSecondaryCtaClick = () => {
@@ -188,16 +195,14 @@ export const HomePage: React.FC = () => {
                 <p className="text-xs font-medium text-[#726155] tracking-wide">
                   {profile.role} · <span className="text-[#8F6D36]">{profile.location}</span>
                 </p>
-                {isAdmin && (
-                  <button
-                    type="button"
-                    onClick={openHeroEditor}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-full border border-[#D6CABB] bg-[#FFFDF9] text-[#2C1E16] hover:border-[#2C1E16] transition-colors"
-                  >
-                    <Edit3 className="w-3.5 h-3.5" />
-                    Edit Home Content
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => requestOwnerAction(openHeroEditor)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-full border border-[#D6CABB] bg-[#FFFDF9] text-[#2C1E16] hover:border-[#2C1E16] transition-colors"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  Edit Home Content
+                </button>
               </div>
 
               <h1 className="font-display text-4xl sm:text-5xl lg:text-[3.75rem] font-bold tracking-tight text-[#2C1E16] leading-[1.06] text-balance">
@@ -435,7 +440,7 @@ export const HomePage: React.FC = () => {
       )}
 
       {/* Owner-Only Edit Home Content Modal */}
-      {editingHero && isAdmin && (
+      {editingHero && isEditVerified && (
         <div
           role="dialog"
           aria-modal="true"

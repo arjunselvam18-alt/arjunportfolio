@@ -61,6 +61,7 @@ interface CertificateFormState {
   skillsText: string;
   credentialId: string;
   credentialUrl: string;
+  isPublic: boolean;
   existingFileName?: string;
   existingMimeType?: AllowedCertMime;
   existingSizeBytes?: number;
@@ -74,6 +75,7 @@ interface AchievementFormState {
   date: string;
   description: string;
   result: string;
+  isPublic: boolean;
   existingFileName?: string;
   existingMimeType?: AllowedCertMime;
   existingSizeBytes?: number;
@@ -89,6 +91,7 @@ interface WorkshopFormState {
   durationOrDate: string;
   skillsText: string;
   description: string;
+  isPublic: boolean;
   existingFileName?: string;
   existingMimeType?: AllowedCertMime;
   existingSizeBytes?: number;
@@ -135,7 +138,7 @@ function parseSkillsList(raw: string): string[] {
 }
 
 export const CertificatesPage: React.FC = () => {
-  const { showToast } = usePortfolio();
+  const { isEditVerified, requestOwnerAction, assertOwner, showToast } = usePortfolio();
 
   // Data state
   const [certificates, setCertificates] = useState<CertificateMeta[]>([]);
@@ -193,9 +196,11 @@ export const CertificatesPage: React.FC = () => {
     };
   }, [viewer]);
 
-  // Load persisted data from IndexedDB
+  // Load all certificates, workshops, and achievements publicly
   useEffect(() => {
     let active = true;
+    setLoading(true);
+    setLoadError(null);
     Promise.all([
       listPrivateCertificates(),
       listPrivateAchievements(),
@@ -205,6 +210,7 @@ export const CertificatesPage: React.FC = () => {
       .then(([certRes, achRes, workRes, highlightsRes]) => {
         if (!active) return;
 
+        Object.values(previewUrlsRef.current).forEach((url) => URL.revokeObjectURL(url));
         const createdUrls: Record<string, string> = {};
         for (const [id, blob] of Object.entries(certRes.imageBlobs)) {
           createdUrls[`certificate:${id}`] = URL.createObjectURL(blob);
@@ -226,7 +232,7 @@ export const CertificatesPage: React.FC = () => {
       .catch((err) => {
         if (!active) return;
         setLoadError(
-          err instanceof Error ? err.message : 'Unable to load credentials from private storage.',
+          err instanceof Error ? err.message : 'Unable to load credentials from storage.',
         );
         setLoading(false);
       });
@@ -297,7 +303,7 @@ export const CertificatesPage: React.FC = () => {
               : await getPrivateWorkshopRecord(id);
 
         if (!record || !record.fileName || !record.mimeType) {
-          showToast('Document file could not be found in private storage.');
+          showToast('Document file could not be found.');
           return;
         }
 
@@ -313,7 +319,7 @@ export const CertificatesPage: React.FC = () => {
             mimeType: record.mimeType,
             sizeBytes: record.sizeBytes ?? 0,
             errorMessage:
-              'This stored document appears empty or unavailable in private storage. Use Edit to upload a replacement file.',
+              'This stored document appears empty or unavailable. Use Edit to upload a replacement file.',
           });
           return;
         }
@@ -365,7 +371,7 @@ export const CertificatesPage: React.FC = () => {
               : await getPrivateWorkshopRecord(id);
 
         if (!record || !record.blob || !record.fileName) {
-          showToast('Document file could not be found in private storage.');
+          showToast('Document file could not be found.');
           return;
         }
 
@@ -399,6 +405,7 @@ export const CertificatesPage: React.FC = () => {
       skillsText: '',
       credentialId: '',
       credentialUrl: '',
+      isPublic: true,
       selectedFile: null,
     });
   };
@@ -414,6 +421,7 @@ export const CertificatesPage: React.FC = () => {
       skillsText: item.skills.join(', '),
       credentialId: item.credentialId,
       credentialUrl: item.credentialUrl,
+      isPublic: true,
       existingFileName: item.fileName,
       existingMimeType: item.mimeType,
       existingSizeBytes: item.sizeBytes,
@@ -464,6 +472,7 @@ export const CertificatesPage: React.FC = () => {
     setUploadProgress(certForm.selectedFile ? 10 : null);
 
     try {
+      assertOwner();
       const isEditing = Boolean(certForm.id);
       const replaced = Boolean(certForm.selectedFile);
 
@@ -476,6 +485,7 @@ export const CertificatesPage: React.FC = () => {
           skills: parseSkillsList(certForm.skillsText),
           credentialId: certForm.credentialId,
           credentialUrl: certForm.credentialUrl,
+          isPublic: true,
           file: certForm.selectedFile,
         },
         (pct) => setUploadProgress(pct),
@@ -495,7 +505,7 @@ export const CertificatesPage: React.FC = () => {
           ? 'Certificate updated and file replaced.'
           : isEditing
             ? 'Certificate details updated.'
-            : 'Certificate added privately.',
+            : 'Certificate added successfully.',
       );
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Unable to save certificate.');
@@ -516,6 +526,7 @@ export const CertificatesPage: React.FC = () => {
       date: '',
       description: '',
       result: '',
+      isPublic: true,
       selectedFile: null,
       removeFile: false,
     });
@@ -531,6 +542,7 @@ export const CertificatesPage: React.FC = () => {
       date: item.date,
       description: item.description,
       result: item.result,
+      isPublic: true,
       existingFileName: item.fileName,
       existingMimeType: item.mimeType,
       existingSizeBytes: item.sizeBytes,
@@ -574,6 +586,7 @@ export const CertificatesPage: React.FC = () => {
     setUploadProgress(achForm.selectedFile ? 10 : null);
 
     try {
+      assertOwner();
       const isEditing = Boolean(achForm.id);
       const shouldReplacePreview = Boolean(achForm.selectedFile || achForm.removeFile);
 
@@ -585,6 +598,7 @@ export const CertificatesPage: React.FC = () => {
           date: achForm.date,
           description: achForm.description,
           result: achForm.result,
+          isPublic: true,
           file: achForm.selectedFile,
           removeFile: achForm.removeFile,
         },
@@ -600,7 +614,7 @@ export const CertificatesPage: React.FC = () => {
 
       setAchForm(null);
       setUploadProgress(null);
-      showToast(isEditing ? 'Achievement updated.' : 'Achievement added.');
+      showToast(isEditing ? 'Achievement updated.' : 'Achievement saved.');
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Unable to save achievement.');
       setUploadProgress(null);
@@ -621,6 +635,7 @@ export const CertificatesPage: React.FC = () => {
       durationOrDate: '',
       skillsText: '',
       description: '',
+      isPublic: true,
       selectedFile: null,
       removeFile: false,
     });
@@ -637,6 +652,7 @@ export const CertificatesPage: React.FC = () => {
       durationOrDate: item.durationOrDate,
       skillsText: item.skills.join(', '),
       description: item.description,
+      isPublic: true,
       existingFileName: item.fileName,
       existingMimeType: item.mimeType,
       existingSizeBytes: item.sizeBytes,
@@ -680,6 +696,7 @@ export const CertificatesPage: React.FC = () => {
     setUploadProgress(workForm.selectedFile ? 10 : null);
 
     try {
+      assertOwner();
       const isEditing = Boolean(workForm.id);
       const shouldReplacePreview = Boolean(workForm.selectedFile || workForm.removeFile);
 
@@ -692,6 +709,7 @@ export const CertificatesPage: React.FC = () => {
           durationOrDate: workForm.durationOrDate,
           skills: parseSkillsList(workForm.skillsText),
           description: workForm.description,
+          isPublic: true,
           file: workForm.selectedFile,
           removeFile: workForm.removeFile,
         },
@@ -707,7 +725,7 @@ export const CertificatesPage: React.FC = () => {
 
       setWorkForm(null);
       setUploadProgress(null);
-      showToast(isEditing ? `${meta.entryType} updated.` : `${meta.entryType} added.`);
+      showToast(isEditing ? `${meta.entryType} updated.` : `${meta.entryType} saved.`);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Unable to save entry.');
       setUploadProgress(null);
@@ -716,12 +734,13 @@ export const CertificatesPage: React.FC = () => {
     }
   };
 
-  // ---------- 4. Delete Confirmation Handler ----------
+  // ---------- 4. Delete Confirmation ----------
 
   const handleConfirmDelete = useCallback(async () => {
     if (!deleteTarget) return;
     setDeleting(true);
     try {
+      assertOwner();
       if (deleteTarget.kind === 'certificate') {
         await deletePrivateCertificate(deleteTarget.id);
         setCertificates((prev) => prev.filter((item) => item.id !== deleteTarget.id));
@@ -745,7 +764,7 @@ export const CertificatesPage: React.FC = () => {
     } finally {
       setDeleting(false);
     }
-  }, [closeViewer, deleteTarget, setOrRevokePreview, showToast, viewer]);
+  }, [assertOwner, closeViewer, deleteTarget, setOrRevokePreview, showToast, viewer]);
 
   // ---------- 5. Key Highlights (Problems Solved) ----------
 
@@ -753,6 +772,7 @@ export const CertificatesPage: React.FC = () => {
     e.preventDefault();
     setSavingProblems(true);
     try {
+      assertOwner();
       const saved = await saveProblemsSolvedCount(problemsDraft);
       setProblemsSolved(saved.problemsSolved);
       setEditingProblems(false);
@@ -789,7 +809,7 @@ export const CertificatesPage: React.FC = () => {
 
         <p className="inline-flex items-center gap-1.5 text-[11px] text-[#8A786B] shrink-0">
           <Lock className="w-3.5 h-3.5 text-[#8F6D36]" />
-          Private IndexedDB storage · PDF, JPG, PNG
+          Public credentials · Add &amp; Edit require Owner Verification
         </p>
       </div>
 
@@ -819,13 +839,13 @@ export const CertificatesPage: React.FC = () => {
               <h2 className="font-display text-2xl font-bold text-[#2C1E16]">My Certificates</h2>
             </div>
             <p className="text-xs text-[#726155]">
-              Course completions and technical credentials stored privately as PDF, JPG, or PNG.
+              Course completions and technical credentials publicly available as PDF, JPG, or PNG.
             </p>
           </div>
 
           <button
             type="button"
-            onClick={openAddCertificate}
+            onClick={() => requestOwnerAction(openAddCertificate)}
             className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-medium rounded-full bg-[#2C1E16] text-[#FBF8F3] hover:bg-[#3E2B20] transition-colors self-start sm:self-auto whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
@@ -852,7 +872,7 @@ export const CertificatesPage: React.FC = () => {
             </div>
             <button
               type="button"
-              onClick={openAddCertificate}
+              onClick={() => requestOwnerAction(openAddCertificate)}
               className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-medium rounded-full border border-[#D6CABB] bg-[#FBF8F3] text-[#2C1E16] hover:border-[#2C1E16] transition-colors"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -929,15 +949,17 @@ export const CertificatesPage: React.FC = () => {
                           </h3>
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={() => openEditCertificate(item)}
-                          aria-label={`Edit ${item.title}`}
-                          title="Edit details or replace file"
-                          className="p-1.5 rounded-lg text-[#726155] hover:text-[#2C1E16] hover:bg-[#F3EDE2] transition-colors shrink-0"
-                        >
-                          <Edit3 className="w-4 h-4" />
-                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => requestOwnerAction(() => openEditCertificate(item))}
+                            aria-label={`Edit ${item.title}`}
+                            title="Edit details or replace file"
+                            className="p-1.5 rounded-lg text-[#726155] hover:text-[#2C1E16] hover:bg-[#F3EDE2] transition-colors"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
 
                       {item.skills.length > 0 && (
@@ -1003,12 +1025,14 @@ export const CertificatesPage: React.FC = () => {
                       type="button"
                       disabled={isBusy}
                       onClick={() =>
-                        setDeleteTarget({
-                          kind: 'certificate',
-                          id: item.id,
-                          title: item.title,
-                          fileName: item.fileName,
-                        })
+                        requestOwnerAction(() =>
+                          setDeleteTarget({
+                            kind: 'certificate',
+                            id: item.id,
+                            title: item.title,
+                            fileName: item.fileName,
+                          }),
+                        )
                       }
                       aria-label={`Delete ${item.title}`}
                       className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-full border border-[#E3DACD] bg-[#FFFDF9] text-[#8E3B2E] hover:border-[#8E3B2E] hover:bg-[#FAF1EE] disabled:opacity-50 transition-colors whitespace-nowrap ml-auto"
@@ -1048,7 +1072,7 @@ export const CertificatesPage: React.FC = () => {
 
           <button
             type="button"
-            onClick={openAddWorkshop}
+            onClick={() => requestOwnerAction(openAddWorkshop)}
             className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-medium rounded-full border border-[#D6CABB] bg-[#FFFDF9] text-[#2C1E16] hover:border-[#2C1E16] transition-colors self-start sm:self-auto whitespace-nowrap"
           >
             <Plus className="w-4 h-4 text-[#8F6D36]" />
@@ -1076,7 +1100,7 @@ export const CertificatesPage: React.FC = () => {
             </div>
             <button
               type="button"
-              onClick={openAddWorkshop}
+              onClick={() => requestOwnerAction(openAddWorkshop)}
               className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-medium rounded-full border border-[#D6CABB] bg-[#FBF8F3] text-[#2C1E16] hover:border-[#2C1E16] transition-colors"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -1144,14 +1168,16 @@ export const CertificatesPage: React.FC = () => {
                           <p className="text-xs font-medium text-[#726155]">{item.organization}</p>
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={() => openEditWorkshop(item)}
-                          aria-label={`Edit ${item.title}`}
-                          className="p-1.5 rounded-lg text-[#726155] hover:text-[#2C1E16] hover:bg-[#F3EDE2] transition-colors shrink-0"
-                        >
-                          <Edit3 className="w-4 h-4" />
-                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => requestOwnerAction(() => openEditWorkshop(item))}
+                            aria-label={`Edit ${item.title}`}
+                            className="p-1.5 rounded-lg text-[#726155] hover:text-[#2C1E16] hover:bg-[#F3EDE2] transition-colors"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
 
                       {item.description && (
@@ -1203,12 +1229,14 @@ export const CertificatesPage: React.FC = () => {
                       type="button"
                       disabled={isBusy}
                       onClick={() =>
-                        setDeleteTarget({
-                          kind: 'workshop',
-                          id: item.id,
-                          title: item.title,
-                          fileName: item.fileName,
-                        })
+                        requestOwnerAction(() =>
+                          setDeleteTarget({
+                            kind: 'workshop',
+                            id: item.id,
+                            title: item.title,
+                            fileName: item.fileName,
+                          }),
+                        )
                       }
                       aria-label={`Delete ${item.title}`}
                       className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-full border border-[#E3DACD] bg-[#FFFDF9] text-[#8E3B2E] hover:border-[#8E3B2E] hover:bg-[#FAF1EE] disabled:opacity-50 transition-colors whitespace-nowrap ml-auto"
@@ -1247,7 +1275,7 @@ export const CertificatesPage: React.FC = () => {
 
           <button
             type="button"
-            onClick={openAddAchievement}
+            onClick={() => requestOwnerAction(openAddAchievement)}
             className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-medium rounded-full border border-[#D6CABB] bg-[#FFFDF9] text-[#2C1E16] hover:border-[#2C1E16] transition-colors self-start sm:self-auto whitespace-nowrap"
           >
             <Plus className="w-4 h-4 text-[#8F6D36]" />
@@ -1275,7 +1303,7 @@ export const CertificatesPage: React.FC = () => {
             </div>
             <button
               type="button"
-              onClick={openAddAchievement}
+              onClick={() => requestOwnerAction(openAddAchievement)}
               className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-medium rounded-full border border-[#D6CABB] bg-[#FBF8F3] text-[#2C1E16] hover:border-[#2C1E16] transition-colors"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -1348,14 +1376,16 @@ export const CertificatesPage: React.FC = () => {
                           </h3>
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={() => openEditAchievement(item)}
-                          aria-label={`Edit ${item.title}`}
-                          className="p-1.5 rounded-lg text-[#726155] hover:text-[#2C1E16] hover:bg-[#F3EDE2] transition-colors shrink-0"
-                        >
-                          <Edit3 className="w-4 h-4" />
-                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => requestOwnerAction(() => openEditAchievement(item))}
+                            aria-label={`Edit ${item.title}`}
+                            className="p-1.5 rounded-lg text-[#726155] hover:text-[#2C1E16] hover:bg-[#F3EDE2] transition-colors"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
 
                       {item.result && (
@@ -1406,12 +1436,14 @@ export const CertificatesPage: React.FC = () => {
                       type="button"
                       disabled={isBusy}
                       onClick={() =>
-                        setDeleteTarget({
-                          kind: 'achievement',
-                          id: item.id,
-                          title: item.title,
-                          fileName: item.fileName,
-                        })
+                        requestOwnerAction(() =>
+                          setDeleteTarget({
+                            kind: 'achievement',
+                            id: item.id,
+                            title: item.title,
+                            fileName: item.fileName,
+                          }),
+                        )
                       }
                       aria-label={`Delete ${item.title}`}
                       className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-full border border-[#E3DACD] bg-[#FFFDF9] text-[#8E3B2E] hover:border-[#8E3B2E] hover:bg-[#FAF1EE] disabled:opacity-50 transition-colors whitespace-nowrap ml-auto"
@@ -1474,13 +1506,15 @@ export const CertificatesPage: React.FC = () => {
           <div className="rounded-2xl border border-[#E3DACD] bg-[#FFFDF9] p-6 space-y-2 shadow-[0_4px_16px_rgba(44,30,22,0.025)]">
             <div className="flex items-center justify-between gap-2">
               <p className="text-xs text-[#8A786B]">Problems Solved</p>
-              {!editingProblems && (
+              {!(isEditVerified && editingProblems) && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setProblemsDraft(problemsSolved);
-                    setEditingProblems(true);
-                  }}
+                  onClick={() =>
+                    requestOwnerAction(() => {
+                      setProblemsDraft(problemsSolved);
+                      setEditingProblems(true);
+                    })
+                  }
                   aria-label="Edit Problems Solved count"
                   className="inline-flex items-center gap-1 text-[11px] font-medium text-[#8F6D36] hover:text-[#2C1E16] transition-colors"
                 >
@@ -1490,7 +1524,7 @@ export const CertificatesPage: React.FC = () => {
               )}
             </div>
 
-            {editingProblems ? (
+            {isEditVerified && editingProblems ? (
               <form onSubmit={(e) => void handleSaveProblemsSolved(e)} className="space-y-2 pt-1">
                 <input
                   type="text"
@@ -1541,7 +1575,7 @@ export const CertificatesPage: React.FC = () => {
       {/* Modal 1: Add / Edit Certificate                                   */}
       {/* ================================================================= */}
       <AnimatePresence>
-        {certForm && (
+        {isEditVerified && certForm && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -1756,7 +1790,7 @@ export const CertificatesPage: React.FC = () => {
                       Select PDF, JPG, or PNG file
                     </span>
                     <span className="text-[11px] text-[#8A786B]">
-                      Stored privately in browser storage
+                      Stored in portfolio storage
                     </span>
                   </button>
                 )}
@@ -1764,7 +1798,7 @@ export const CertificatesPage: React.FC = () => {
                 {uploadProgress !== null && (
                   <div className="space-y-1 pt-1">
                     <div className="flex justify-between text-[11px] text-[#726155] font-mono tabular-nums">
-                      <span>Saving file privately...</span>
+                      <span>Saving file...</span>
                       <span>{uploadProgress}%</span>
                     </div>
                     <div className="h-1.5 w-full rounded-full bg-[#E3DACD] overflow-hidden">
@@ -1808,7 +1842,7 @@ export const CertificatesPage: React.FC = () => {
       {/* Modal 2: Add / Edit Achievement                                   */}
       {/* ================================================================= */}
       <AnimatePresence>
-        {achForm && (
+        {isEditVerified && achForm && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -2019,7 +2053,7 @@ export const CertificatesPage: React.FC = () => {
                 {uploadProgress !== null && (
                   <div className="space-y-1 pt-1">
                     <div className="flex justify-between text-[11px] text-[#726155] font-mono tabular-nums">
-                      <span>Saving file privately...</span>
+                      <span>Saving file...</span>
                       <span>{uploadProgress}%</span>
                     </div>
                     <div className="h-1.5 w-full rounded-full bg-[#E3DACD] overflow-hidden">
@@ -2063,7 +2097,7 @@ export const CertificatesPage: React.FC = () => {
       {/* Modal 3: Add / Edit Workshop / Training / Internship              */}
       {/* ================================================================= */}
       <AnimatePresence>
-        {workForm && (
+        {isEditVerified && workForm && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -2299,7 +2333,7 @@ export const CertificatesPage: React.FC = () => {
                 {uploadProgress !== null && (
                   <div className="space-y-1 pt-1">
                     <div className="flex justify-between text-[11px] text-[#726155] font-mono tabular-nums">
-                      <span>Saving file privately...</span>
+                      <span>Saving file...</span>
                       <span>{uploadProgress}%</span>
                     </div>
                     <div className="h-1.5 w-full rounded-full bg-[#E3DACD] overflow-hidden">
@@ -2340,7 +2374,7 @@ export const CertificatesPage: React.FC = () => {
       </AnimatePresence>
 
       {/* ================================================================= */}
-      {/* Private Document Viewer Modal (no public URLs exposed)            */}
+      {/* Document Viewer Modal                                             */}
       {/* ================================================================= */}
       <AnimatePresence>
         {viewer && (
@@ -2474,7 +2508,7 @@ export const CertificatesPage: React.FC = () => {
       {/* Delete Confirmation Dialog                                        */}
       {/* ================================================================= */}
       <AnimatePresence>
-        {deleteTarget && (
+        {isEditVerified && deleteTarget && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -2519,7 +2553,7 @@ export const CertificatesPage: React.FC = () => {
                       (<span className="break-all">{deleteTarget.fileName}</span>)
                     </>
                   ) : null}
-                  ? This permanently removes the entry from private storage.
+                  ? This permanently removes the entry from portfolio storage.
                 </p>
               </div>
 

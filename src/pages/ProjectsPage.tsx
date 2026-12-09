@@ -26,7 +26,14 @@ function splitLines(raw: string): string[] {
 }
 
 export const ProjectsPage: React.FC = () => {
-  const { projects, isAdmin, upsertProject, removeProject, showToast } = usePortfolio();
+  const {
+    projects,
+    isEditVerified,
+    requestOwnerAction,
+    upsertProject,
+    removeProject,
+    showToast,
+  } = usePortfolio();
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [editingProject, setEditingProject] = useState<ProjectItem | null>(null);
   const [techInput, setTechInput] = useState('');
@@ -244,16 +251,14 @@ export const ProjectsPage: React.FC = () => {
           </p>
         </div>
 
-        {isAdmin && (
-          <button
-            type="button"
-            onClick={() => openEditor()}
-            className="inline-flex items-center gap-1.5 px-5 py-2.5 text-xs font-medium rounded-full bg-[#2C1E16] text-[#FBF8F3] hover:bg-[#3E2B20] transition-colors self-start sm:self-auto whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Add Project
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => requestOwnerAction(() => openEditor())}
+          className="inline-flex items-center gap-1.5 px-5 py-2.5 text-xs font-medium rounded-full bg-[#2C1E16] text-[#FBF8F3] hover:bg-[#3E2B20] transition-colors self-start sm:self-auto whitespace-nowrap"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          Add Project
+        </button>
       </div>
 
       <div className="grid lg:grid-cols-2 gap-x-10 gap-y-16 items-start">
@@ -295,26 +300,24 @@ export const ProjectsPage: React.FC = () => {
                           {project.status}
                         </span>
                       </p>
-                      {isAdmin && (
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => openEditor(project)}
-                            aria-label={`Edit ${project.title}`}
-                            className="p-2 rounded-full border border-[#D6CABB] bg-[#FFFDF9] text-[#726155] hover:text-[#2C1E16]"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeleteTarget(project)}
-                            aria-label={`Delete ${project.title}`}
-                            className="p-2 rounded-full border border-[#D6CABB] bg-[#FFFDF9] text-[#8A786B] hover:text-[#8E3B2E]"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      )}
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => requestOwnerAction(() => openEditor(project))}
+                          aria-label={`Edit ${project.title}`}
+                          className="p-2 rounded-full border border-[#D6CABB] bg-[#FFFDF9] text-[#726155] hover:text-[#2C1E16]"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => requestOwnerAction(() => setDeleteTarget(project))}
+                          aria-label={`Delete ${project.title}`}
+                          className="p-2 rounded-full border border-[#D6CABB] bg-[#FFFDF9] text-[#8A786B] hover:text-[#8E3B2E]"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
 
                     <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#2C1E16]">
@@ -590,7 +593,7 @@ export const ProjectsPage: React.FC = () => {
       </div>
 
       {/* Owner-Only Add/Edit Project Modal */}
-      {editingProject && isAdmin && (
+      {editingProject && isEditVerified && (
         <div
           role="dialog"
           aria-modal="true"
@@ -886,7 +889,7 @@ export const ProjectsPage: React.FC = () => {
       )}
 
       {/* Owner-Only Delete Project Confirmation Dialog */}
-      {deleteTarget && isAdmin && (
+      {deleteTarget && isEditVerified && (
         <div
           role="alertdialog"
           aria-modal="true"

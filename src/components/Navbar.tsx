@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Menu, X } from 'lucide-react';
 import { usePortfolio } from '../context/PortfolioContext';
-import { PageId } from '../types/portfolio';
+import { AppRoute, PageId } from '../types/portfolio';
 
 const NAV_ITEMS: { id: PageId; label: string }[] = [
   { id: 'home', label: 'Home' },
@@ -15,11 +15,11 @@ const NAV_ITEMS: { id: PageId; label: string }[] = [
 ];
 
 export const Navbar: React.FC = () => {
-  const { activePage, navigateTo, profile } = usePortfolio();
+  const { activePage, activeRoute, navigateTo, profile, isAdmin } = usePortfolio();
   const [mobileOpen, setMobileOpen] = useState(false);
 
-  const handleSelect = (page: PageId) => {
-    navigateTo(page);
+  const handleSelect = (route: AppRoute) => {
+    navigateTo(route);
     setMobileOpen(false);
   };
 
@@ -36,7 +36,7 @@ export const Navbar: React.FC = () => {
 
         <nav aria-label="Primary navigation" className="hidden lg:flex items-center gap-5 xl:gap-6">
           {NAV_ITEMS.map((item) => {
-            const active = activePage === item.id;
+            const active = activeRoute === item.id;
             return (
               <button
                 key={item.id}
@@ -58,12 +58,26 @@ export const Navbar: React.FC = () => {
           })}
         </nav>
 
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0">
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => handleSelect('admin-dashboard')}
+              className={`hidden lg:inline-flex items-center justify-center px-4 py-2 text-xs font-medium rounded-full border transition-colors whitespace-nowrap shrink-0 ${
+                activeRoute === 'admin-dashboard'
+                  ? 'border-[#8F6D36] bg-[#F3EDE2] text-[#2C1E16]'
+                  : 'border-[#D6CABB] bg-[#FFFDF9] text-[#2C1E16] hover:border-[#8F6D36]'
+              }`}
+            >
+              Dashboard
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => handleSelect('resume')}
             className={`hidden lg:inline-flex items-center justify-center px-5 py-2 text-xs font-medium rounded-full transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B89352] ${
-              activePage === 'resume'
+              activePage === 'resume' && activeRoute === 'resume'
                 ? 'bg-[#B89352] text-[#FFFDF9]'
                 : 'bg-[#2C1E16] text-[#FBF8F3] hover:bg-[#3E2B20]'
             }`}
@@ -88,8 +102,12 @@ export const Navbar: React.FC = () => {
           aria-label="Mobile navigation"
           className="lg:hidden border-t border-[#E3DACD] bg-[#FBF8F3] px-6 py-4 space-y-1"
         >
-          {[...NAV_ITEMS, { id: 'resume' as PageId, label: 'Resume' }].map((item) => {
-            const active = activePage === item.id;
+          {[
+            ...NAV_ITEMS,
+            { id: 'resume' as AppRoute, label: 'Resume' },
+            ...(isAdmin ? [{ id: 'admin-dashboard' as AppRoute, label: 'Admin Dashboard' }] : []),
+          ].map((item) => {
+            const active = activeRoute === item.id;
             return (
               <button
                 key={item.id}

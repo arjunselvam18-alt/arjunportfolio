@@ -37,7 +37,16 @@ interface PendingPhotoPreview {
 }
 
 export const ResumePage: React.FC = () => {
-  const { profilePhoto, uploadProfilePhoto, deleteProfilePhoto, showToast } = usePortfolio();
+  const {
+    isEditVerified,
+    requestOwnerAction,
+    assertOwner,
+    refreshResumeStatus,
+    profilePhoto,
+    uploadProfilePhoto,
+    deleteProfilePhoto,
+    showToast,
+  } = usePortfolio();
 
   // Resume PDF state
   const [meta, setMeta] = useState<ResumeMetadata | null>(null);
@@ -108,9 +117,10 @@ export const ResumePage: React.FC = () => {
     };
   }, []);
 
-  // Load persisted resume from IndexedDB on mount
+  // Load persisted resume publicly for all visitors
   useEffect(() => {
     let active = true;
+    setLoading(true);
     getPrivateResume()
       .then((resumeRecord) => {
         if (!active) return;
@@ -122,8 +132,13 @@ export const ResumePage: React.FC = () => {
             mimeType: resumeRecord.mimeType,
             sizeBytes: resumeRecord.sizeBytes,
             updatedAt: resumeRecord.updatedAt,
+            isPublic: resumeRecord.isPublic,
+            storagePath: resumeRecord.storagePath,
           });
           replacePdfUrl(resumeRecord.blob);
+        } else {
+          setMeta(null);
+          replacePdfUrl(undefined);
         }
 
         setLoading(false);
@@ -131,7 +146,7 @@ export const ResumePage: React.FC = () => {
       .catch((err) => {
         if (!active) return;
         setErrorMsg(
-          err instanceof Error ? err.message : 'Unable to load stored resume from private storage.',
+          err instanceof Error ? err.message : 'Unable to load stored resume from storage.',
         );
         setLoading(false);
       });
@@ -220,6 +235,7 @@ export const ResumePage: React.FC = () => {
       setUploadProgress(10);
 
       try {
+        assertOwner();
         const hadExisting = Boolean(meta);
         const saved = await savePrivateResume(file, (pct) => setUploadProgress(pct));
         setMeta({
@@ -228,9 +244,12 @@ export const ResumePage: React.FC = () => {
           mimeType: saved.mimeType,
           sizeBytes: saved.sizeBytes,
           updatedAt: saved.updatedAt,
+          isPublic: saved.isPublic,
+          storagePath: saved.storagePath,
         });
         replacePdfUrl(saved.blob);
-        showToast(hadExisting ? 'Resume updated successfully.' : 'Resume uploaded privately.');
+        await refreshResumeStatus();
+        showToast(hadExisting ? 'Resume updated successfully.' : 'Resume uploaded successfully.');
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unable to upload resume PDF.';
         setErrorMsg(msg);
@@ -239,7 +258,7 @@ export const ResumePage: React.FC = () => {
         setUploadProgress(null);
       }
     },
-    [meta, replacePdfUrl, showToast],
+    [assertOwner, meta, refreshResumeStatus, replacePdfUrl, showToast],
   );
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -256,7 +275,9 @@ export const ResumePage: React.FC = () => {
     if (uploading) return;
     const file = e.dataTransfer.files?.[0];
     if (file) {
-      void processFileUpload(file);
+      requestOwnerAction(() => {
+        void processFileUpload(file);
+      });
     }
   };
 
@@ -275,11 +296,13 @@ export const ResumePage: React.FC = () => {
     setDeleting(true);
     setErrorMsg(null);
     try {
+      assertOwner();
       await deletePrivateResume();
       setMeta(null);
       replacePdfUrl(undefined);
+      await refreshResumeStatus();
       setConfirmDeleteOpen(false);
-      showToast('Resume deleted from private storage.');
+      showToast('Resume deleted from portfolio storage.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to delete resume.');
       setConfirmDeleteOpen(false);
@@ -349,7 +372,7 @@ export const ResumePage: React.FC = () => {
               <button
                 type="button"
                 disabled={uploading}
-                onClick={() => fileInputRef.current?.click()}
+                onClick={() => requestOwnerAction(() => fileInputRef.current?.click())}
                 className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 text-xs font-medium rounded-full border border-[#D6CABB] bg-[#FFFDF9] text-[#2C1E16] hover:border-[#8F6D36] hover:text-[#8F6D36] disabled:opacity-50 transition-colors whitespace-nowrap"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
@@ -360,7 +383,7 @@ export const ResumePage: React.FC = () => {
             <button
               type="button"
               disabled={uploading || loading}
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => requestOwnerAction(() => fileInputRef.current?.click())}
               className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-medium rounded-full bg-[#2C1E16] text-[#FBF8F3] hover:bg-[#3E2B20] disabled:opacity-50 transition-colors self-start lg:self-auto whitespace-nowrap"
             >
               <Upload className="w-4 h-4" />
@@ -370,7 +393,7 @@ export const ResumePage: React.FC = () => {
 
           <p className="inline-flex items-center gap-1.5 text-[11px] text-[#8A786B]">
             <Lock className="w-3 h-3 text-[#8F6D36]" />
-            Private IndexedDB storage · PDF only, max 10 MB
+            Public Curriculum Vitae · PDF (Owner verification required to edit, max 10 MB)
           </p>
         </div>
       </div>
@@ -459,9 +482,9 @@ export const ResumePage: React.FC = () => {
             )}
           </div>
 
-          {/* Photo Metadata & Action Controls */}
+          {/* Photo Metadata & Owner Action Controls */}
           <div className="flex-1 space-y-4">
-            {pendingPhoto ? (
+            {isEditVerified && pendingPhoto ? (
               <div className="space-y-4">
                 <div className="space-y-1">
                   <p className="text-xs font-medium text-[#8F6D36]">Image Preview Before Saving</p>
@@ -523,7 +546,7 @@ export const ResumePage: React.FC = () => {
                 <div className="flex flex-wrap items-center gap-2.5">
                   <button
                     type="button"
-                    onClick={() => photoInputRef.current?.click()}
+                    onClick={() => requestOwnerAction(() => photoInputRef.current?.click())}
                     className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 text-xs font-medium rounded-full border border-[#D6CABB] bg-[#FFFDF9] text-[#2C1E16] hover:border-[#8F6D36] hover:text-[#8F6D36] transition-colors whitespace-nowrap"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
@@ -532,7 +555,7 @@ export const ResumePage: React.FC = () => {
 
                   <button
                     type="button"
-                    onClick={() => setConfirmDeletePhotoOpen(true)}
+                    onClick={() => requestOwnerAction(() => setConfirmDeletePhotoOpen(true))}
                     className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 text-xs font-medium rounded-full border border-[#E3DACD] bg-[#FFFDF9] text-[#8E3B2E] hover:border-[#8E3B2E] hover:bg-[#FAF1EE] transition-colors whitespace-nowrap"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -555,7 +578,7 @@ export const ResumePage: React.FC = () => {
                 <div>
                   <button
                     type="button"
-                    onClick={() => photoInputRef.current?.click()}
+                    onClick={() => requestOwnerAction(() => photoInputRef.current?.click())}
                     className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-medium rounded-full bg-[#2C1E16] text-[#FBF8F3] hover:bg-[#3E2B20] transition-colors whitespace-nowrap"
                   >
                     <Upload className="w-3.5 h-3.5" />
@@ -572,7 +595,7 @@ export const ResumePage: React.FC = () => {
       {uploadProgress !== null && (
         <div className="rounded-2xl border border-[#E3DACD] bg-[#FFFDF9] p-4 space-y-2">
           <div className="flex items-center justify-between text-xs text-[#2C1E16] font-mono tabular-nums">
-            <span>Saving resume PDF privately...</span>
+            <span>Saving resume PDF...</span>
             <span>{uploadProgress}%</span>
           </div>
           <div className="h-1.5 w-full rounded-full bg-[#E3DACD] overflow-hidden">
@@ -605,7 +628,7 @@ export const ResumePage: React.FC = () => {
         </div>
       )}
 
-      {/* 2. Resume Preview or Empty State */}
+      {/* 2. Resume Preview or Empty/Private State */}
       {loading ? (
         <div className="rounded-2xl border border-[#E3DACD] bg-[#FFFDF9] p-14 text-center">
           <p className="text-sm text-[#726155]">Loading resume...</p>
@@ -617,7 +640,7 @@ export const ResumePage: React.FC = () => {
           transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
           className="rounded-2xl border border-[#E3DACD] bg-[#FFFDF9] p-5 sm:p-6 space-y-5 shadow-[0_8px_30px_rgba(44,30,22,0.03)]"
         >
-          {/* Uploaded File Metadata & Delete Control */}
+          {/* Uploaded File Metadata & Owner-Only Controls */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#E3DACD] pb-4">
             <div className="flex items-start sm:items-center gap-3 min-w-0">
               <div className="w-10 h-10 rounded-xl border border-[#E3DACD] bg-[#F3EDE2] flex items-center justify-center shrink-0">
@@ -634,14 +657,16 @@ export const ResumePage: React.FC = () => {
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setConfirmDeleteOpen(true)}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium rounded-full border border-[#E3DACD] bg-[#FFFDF9] text-[#8E3B2E] hover:border-[#8E3B2E] hover:bg-[#FAF1EE] transition-colors self-start sm:self-auto whitespace-nowrap shrink-0"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              Delete Resume
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => requestOwnerAction(() => setConfirmDeleteOpen(true))}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium rounded-full border border-[#E3DACD] bg-[#FFFDF9] text-[#8E3B2E] hover:border-[#8E3B2E] hover:bg-[#FAF1EE] transition-colors whitespace-nowrap"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Delete Resume
+              </button>
+            </div>
           </div>
 
           {/* Embedded PDF.js Viewer */}
@@ -650,7 +675,7 @@ export const ResumePage: React.FC = () => {
               blob={pdfBlob}
               fileName={meta.fileName}
               onDownload={handleDownloadResume}
-              errorFallbackHint="You can still try View Resume in a new tab or Update Resume with a valid PDF."
+              errorFallbackHint="You can still try View Resume in a new tab or download the PDF."
             />
           </div>
         </motion.section>
@@ -689,7 +714,7 @@ export const ResumePage: React.FC = () => {
             <button
               type="button"
               disabled={uploading}
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => requestOwnerAction(() => fileInputRef.current?.click())}
               className="inline-flex items-center justify-center gap-2 px-6 py-2.5 text-xs font-medium rounded-full bg-[#2C1E16] text-[#FBF8F3] hover:bg-[#3E2B20] disabled:opacity-50 transition-colors"
             >
               <Upload className="w-4 h-4" />
@@ -704,7 +729,7 @@ export const ResumePage: React.FC = () => {
 
       {/* Delete Resume PDF Confirmation Dialog */}
       <AnimatePresence>
-        {confirmDeleteOpen && meta && (
+        {confirmDeleteOpen && isEditVerified && meta && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -737,7 +762,7 @@ export const ResumePage: React.FC = () => {
                 <p id="delete-resume-desc" className="text-sm text-[#726155] leading-relaxed">
                   Are you sure you want to remove{' '}
                   <span className="font-medium text-[#2C1E16] break-all">{meta.fileName}</span>?
-                  This permanently deletes the PDF from private browser storage.
+                  This permanently deletes the PDF from portfolio storage.
                 </p>
               </div>
 
@@ -767,7 +792,7 @@ export const ResumePage: React.FC = () => {
 
       {/* Delete Profile Photo Confirmation Dialog */}
       <AnimatePresence>
-        {confirmDeletePhotoOpen && profilePhoto.url && (
+        {confirmDeletePhotoOpen && isEditVerified && profilePhoto.url && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}

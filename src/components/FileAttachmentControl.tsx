@@ -30,7 +30,8 @@ export const FileAttachmentControl: React.FC<FileAttachmentControlProps> = ({
     setUploading(true);
     setUploadError(null);
     try {
-      const res = await uploadPortfolioFile(folder, file);
+      const targetFolder = folder === 'profile' ? 'profile-photo' : folder;
+      const res = await uploadPortfolioFile(targetFolder, file);
       onChange(res.url, res.fileName);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Upload failed.';

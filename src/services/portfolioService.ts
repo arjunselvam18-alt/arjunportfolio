@@ -1,20 +1,4 @@
 import {
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  getDocs,
-  limit,
-  orderBy,
-  query,
-  serverTimestamp,
-  setDoc,
-  Timestamp,
-  where,
-  writeBatch,
-} from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
-import {
   DEFAULT_CERTIFICATES,
   DEFAULT_CODING_PROFILES,
   DEFAULT_EDUCATION,
@@ -24,7 +8,7 @@ import {
   DEFAULT_SEMESTERS,
   DEFAULT_SKILLS,
 } from '../data/defaultPortfolio';
-import { db, handleFirestoreError, OperationType, storage } from '../lib/firebase';
+import { getOwnerAuthHeaders, uploadBinaryDocument } from '../lib/ownerAuth';
 import {
   BLUEPRINT_LIMITS,
   CertificateItem,
@@ -37,6 +21,20 @@ import {
   SemesterRecord,
   SkillItem,
 } from '../types/portfolio';
+import {
+  listAllLocalCredentialsForMigration,
+  saveProblemsSolvedCount,
+  savePrivateAchievement,
+  savePrivateCertificate,
+  savePrivateWorkshop,
+} from './certificateStorage';
+import { listAllLocalMarksheetsWithBlobs, savePrivateMarksheet } from './marksheetStorage';
+import {
+  getLocalResumePhoto,
+  getLocalResumeRecord,
+  savePrivateResume,
+  savePrivateResumePhoto,
+} from './resumeStorage';
 
 function clampStr(value: string | undefined, maxLen: number): string {
   return (value ?? '').trim().slice(0, maxLen);
@@ -75,11 +73,6 @@ function sanitizeList(items: string[] | undefined, maxItems: number, maxItemLen:
     .slice(0, maxItems);
 }
 
-function sanitizeId(raw: string): string {
-  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 100);
-  return cleaned || `item-${Date.now()}`;
-}
-
 export interface PortfolioSnapshotData {
   profile: PortfolioProfile;
   skills: SkillItem[];
@@ -92,69 +85,63 @@ export interface PortfolioSnapshotData {
   hasRemoteProfile: boolean;
 }
 
-function normalizeRemoteProject(id: string, raw: Record<string, unknown>): ProjectItem {
-  const fallback = DEFAULT_PROJECTS.find((p) => p.id === id);
-  const base = raw as Omit<ProjectItem, 'id'>;
-  const hasCaseStudyFields =
-    typeof raw.overview === 'string' ||
-    typeof raw.problemStatement === 'string' ||
-    typeof raw.solution === 'string' ||
-    Array.isArray(raw.keyFeatures);
-
-  if (!hasCaseStudyFields && fallback) {
-    return {
-      ...fallback,
-      ...base,
-      id,
-      shortDescription:
-        typeof base.shortDescription === 'string' &&
-        !base.shortDescription.toLowerCase().startsWith('editable project placeholder')
-          ? base.shortDescription
-          : fallback.shortDescription,
-      status:
-        typeof base.status === 'string' && base.status.trim().toLowerCase() !== 'details pending'
-          ? base.status
-          : fallback.status,
-      technologies:
-        Array.isArray(base.technologies) && base.technologies.length > 0
-          ? base.technologies
-          : fallback.technologies,
-      liveUrl: base.liveUrl || fallback.liveUrl,
-      githubUrl: base.githubUrl || fallback.githubUrl,
-      overview: fallback.overview,
-      problemStatement: fallback.problemStatement,
-      solution: fallback.solution,
-      keyFeatures: fallback.keyFeatures,
-      roleIntro: fallback.roleIntro,
-      roleContributions: fallback.roleContributions,
-      challengesAndLearning: fallback.challengesAndLearning,
-      statusDetail: fallback.statusDetail,
-    };
-  }
-
-  return {
-    ...(fallback || {}),
-    ...base,
-    id,
-    keyFeatures: Array.isArray(base.keyFeatures) ? base.keyFeatures : [],
-    roleContributions: Array.isArray(base.roleContributions) ? base.roleContributions : [],
-    challengesAndLearning: Array.isArray(base.challengesAndLearning)
-      ? base.challengesAndLearning
-      : [],
-  };
-}
-
-function normalizeRemoteSkill(id: string, raw: Record<string, unknown>): SkillItem {
+function normalizeSkill(raw: Record<string, unknown>): SkillItem {
+  const id = String(raw.id || '');
   const fallback = DEFAULT_SKILLS.find((s) => s.id === id);
-  const base = raw as Omit<SkillItem, 'id'>;
   return {
     ...(fallback || {}),
-    ...base,
     id,
+    name: String(raw.name ?? fallback?.name ?? ''),
+    category: (raw.category as SkillItem['category']) ?? fallback?.category ?? 'technical',
+    level: (raw.level as SkillItem['level']) ?? fallback?.level ?? 'Intermediate',
+    description: String(raw.description ?? fallback?.description ?? ''),
+    order: Number(raw.order ?? fallback?.order ?? 0),
+    isPublic: true,
+    subGroup: (raw.subGroup as SkillItem['subGroup']) ?? fallback?.subGroup,
+    learningCategory: String(raw.learningCategory ?? fallback?.learningCategory ?? ''),
+    learningStatus:
+      (raw.learningStatus as SkillItem['learningStatus']) ?? fallback?.learningStatus,
+    icon: String(raw.icon ?? fallback?.icon ?? ''),
   };
 }
 
-export async function fetchPublicPortfolioData(): Promise<PortfolioSnapshotData> {
+function normalizeProject(raw: Record<string, unknown>): ProjectItem {
+  const id = String(raw.id || '');
+  const fallback = DEFAULT_PROJECTS.find((p) => p.id === id);
+  return {
+    ...(fallback || {}),
+    id,
+    title: String(raw.title ?? fallback?.title ?? ''),
+    shortDescription: String(raw.shortDescription ?? fallback?.shortDescription ?? ''),
+    fullDetails: String(raw.fullDetails ?? fallback?.fullDetails ?? ''),
+    technologies: Array.isArray(raw.technologies)
+      ? raw.technologies.map(String)
+      : fallback?.technologies ?? [],
+    status: String(raw.status ?? fallback?.status ?? 'Active'),
+    githubUrl: String(raw.githubUrl ?? fallback?.githubUrl ?? ''),
+    liveUrl: String(raw.liveUrl ?? fallback?.liveUrl ?? ''),
+    imageUrl: String(raw.imageUrl ?? fallback?.imageUrl ?? ''),
+    featured: Boolean(raw.featured ?? fallback?.featured),
+    order: Number(raw.order ?? fallback?.order ?? 0),
+    isPublic: true,
+    overview: String(raw.overview ?? fallback?.overview ?? ''),
+    problemStatement: String(raw.problemStatement ?? fallback?.problemStatement ?? ''),
+    solution: String(raw.solution ?? fallback?.solution ?? ''),
+    keyFeatures: Array.isArray(raw.keyFeatures)
+      ? raw.keyFeatures.map(String)
+      : fallback?.keyFeatures ?? [],
+    roleIntro: String(raw.roleIntro ?? fallback?.roleIntro ?? ''),
+    roleContributions: Array.isArray(raw.roleContributions)
+      ? raw.roleContributions.map(String)
+      : fallback?.roleContributions ?? [],
+    challengesAndLearning: Array.isArray(raw.challengesAndLearning)
+      ? raw.challengesAndLearning.map(String)
+      : fallback?.challengesAndLearning ?? [],
+    statusDetail: String(raw.statusDetail ?? fallback?.statusDetail ?? ''),
+  };
+}
+
+export async function fetchPublicPortfolioData(_isOwner = true): Promise<PortfolioSnapshotData> {
   const result: PortfolioSnapshotData = {
     profile: { ...DEFAULT_PROFILE },
     skills: [...DEFAULT_SKILLS],
@@ -168,98 +155,81 @@ export async function fetchPublicPortfolioData(): Promise<PortfolioSnapshotData>
   };
 
   try {
-    const [
-      profileSnap,
-      skillsSnap,
-      codingSnap,
-      projectsSnap,
-      eduSnap,
-      semestersSnap,
-      certsSnap,
-      resumeSnap,
-    ] = await Promise.all([
-      getDoc(doc(db, 'portfolioProfile', 'main')),
-      getDocs(query(collection(db, 'skills'), where('isPublic', '==', true), limit(50))),
-      getDocs(query(collection(db, 'codingProfiles'), where('isPublic', '==', true), limit(25))),
-      getDocs(query(collection(db, 'projects'), where('isPublic', '==', true), limit(30))),
-      getDoc(doc(db, 'educationProfile', 'main')),
-      getDocs(query(collection(db, 'semesters'), where('isPublic', '==', true), limit(12))),
-      getDocs(query(collection(db, 'certificates'), where('isPublic', '==', true), limit(50))),
-      getDoc(doc(db, 'resumeDoc', 'main')),
-    ]);
+    const resp = await fetch('/api/portfolio', { cache: 'no-store' });
+    if (!resp.ok) {
+      return result;
+    }
 
-    if (profileSnap.exists()) {
-      const d = profileSnap.data() as PortfolioProfile;
-      const normalizeTarget = (target?: string): string | undefined => {
-        if (!target) return target;
-        return target.trim().toLowerCase() === 'profile' ? 'resume' : target;
-      };
-      const normalizeLabel = (label?: string): string | undefined => {
-        if (!label) return label;
-        const lower = label.trim().toLowerCase();
-        if (lower === 'profile' || lower === 'view profile' || lower === 'my profile') {
-          return 'Resume';
-        }
-        return label;
-      };
+    const remote = (await resp.json()) as {
+      hasRemoteData?: boolean;
+      profile?: Partial<PortfolioProfile> | null;
+      skills?: Array<Record<string, unknown>> | null;
+      codingProfiles?: Array<Record<string, unknown>> | null;
+      projects?: Array<Record<string, unknown>> | null;
+      education?: Partial<EducationProfile> | null;
+      semesters?: Array<Record<string, unknown>> | null;
+      resume?: { fileName?: string; updatedAt?: string } | null;
+    };
+
+    if (remote.profile) {
       result.profile = {
         ...DEFAULT_PROFILE,
-        ...d,
-        primaryCtaLabel: normalizeLabel(d.primaryCtaLabel) ?? DEFAULT_PROFILE.primaryCtaLabel,
-        primaryCtaTarget: (normalizeTarget(d.primaryCtaTarget) ??
-          DEFAULT_PROFILE.primaryCtaTarget) as PortfolioProfile['primaryCtaTarget'],
-        secondaryCtaLabel:
-          normalizeLabel(d.secondaryCtaLabel) ?? DEFAULT_PROFILE.secondaryCtaLabel,
-        secondaryCtaTarget: (normalizeTarget(d.secondaryCtaTarget) ??
-          DEFAULT_PROFILE.secondaryCtaTarget) as PortfolioProfile['secondaryCtaTarget'],
+        ...remote.profile,
       };
-      result.hasRemoteProfile = true;
+      result.hasRemoteProfile = Boolean(remote.hasRemoteData ?? true);
     }
 
-    if (!skillsSnap.empty) {
-      result.skills = skillsSnap.docs
-        .map((snap) => normalizeRemoteSkill(snap.id, snap.data()))
+    if (Array.isArray(remote.skills) && remote.skills.length > 0) {
+      result.skills = remote.skills.map(normalizeSkill).sort((a, b) => a.order - b.order);
+    }
+
+    if (Array.isArray(remote.codingProfiles) && remote.codingProfiles.length > 0) {
+      result.codingProfiles = remote.codingProfiles
+        .map((row) => ({
+          id: String(row.id),
+          platform: String(row.platform),
+          username: String(row.username || ''),
+          profileUrl: String(row.profileUrl || ''),
+          order: Number(row.order ?? 0),
+          isPublic: true,
+        }))
         .sort((a, b) => a.order - b.order);
     }
 
-    if (!codingSnap.empty) {
-      result.codingProfiles = codingSnap.docs
-        .map((snap) => ({ ...(snap.data() as Omit<CodingProfile, 'id'>), id: snap.id }))
-        .sort((a, b) => a.order - b.order);
+    if (Array.isArray(remote.projects) && remote.projects.length > 0) {
+      result.projects = remote.projects.map(normalizeProject).sort((a, b) => a.order - b.order);
     }
 
-    if (!projectsSnap.empty) {
-      result.projects = projectsSnap.docs
-        .map((snap) => normalizeRemoteProject(snap.id, snap.data()))
-        .sort((a, b) => a.order - b.order);
+    if (remote.education) {
+      result.education = {
+        ...DEFAULT_EDUCATION,
+        ...remote.education,
+      };
     }
 
-    if (eduSnap.exists()) {
-      result.education = { ...DEFAULT_EDUCATION, ...(eduSnap.data() as EducationProfile) };
-    }
-
-    if (!semestersSnap.empty) {
+    if (Array.isArray(remote.semesters) && remote.semesters.length > 0) {
       const remoteMap = new Map<number, SemesterRecord>();
-      semestersSnap.docs.forEach((snap) => {
-        const item = { ...(snap.data() as Omit<SemesterRecord, 'id'>), id: snap.id };
-        remoteMap.set(item.semesterNumber, item);
+      remote.semesters.forEach((row) => {
+        const semNum = Number(row.semesterNumber);
+        remoteMap.set(semNum, {
+          id: String(row.id || `sem-${semNum}`),
+          semesterNumber: semNum,
+          sgpa: String(row.sgpa || ''),
+          marksheetUrl: '',
+          marksheetName: '',
+          isPublic: true,
+        });
       });
       result.semesters = DEFAULT_SEMESTERS.map((sem) => remoteMap.get(sem.semesterNumber) || sem);
     }
 
-    if (!certsSnap.empty) {
-      result.certificates = certsSnap.docs.map((snap) => ({
-        ...(snap.data() as Omit<CertificateItem, 'id'>),
-        id: snap.id,
-      }));
-    }
-
-    if (resumeSnap.exists()) {
-      const data = resumeSnap.data() as { fileName: string; fileUrl: string; updatedAt?: Timestamp };
+    if (remote.resume) {
       result.resume = {
-        fileName: data.fileName || '',
-        fileUrl: data.fileUrl || '',
-        updatedAtLabel: data.updatedAt?.toDate ? data.updatedAt.toDate().toLocaleDateString() : undefined,
+        fileName: String(remote.resume.fileName || ''),
+        fileUrl: '',
+        updatedAtLabel: remote.resume.updatedAt
+          ? new Date(String(remote.resume.updatedAt)).toLocaleDateString()
+          : undefined,
       };
     }
   } catch (error) {
@@ -269,7 +239,7 @@ export async function fetchPublicPortfolioData(): Promise<PortfolioSnapshotData>
   return result;
 }
 
-function buildProfilePayload(profile: PortfolioProfile) {
+function buildProfilePayload(profile: PortfolioProfile): PortfolioProfile {
   return {
     name: clampStr(profile.name, BLUEPRINT_LIMITS.NAME),
     role: clampStr(profile.role, BLUEPRINT_LIMITS.ROLE),
@@ -306,281 +276,276 @@ function buildProfilePayload(profile: PortfolioProfile) {
   };
 }
 
-function buildSkillPayload(skill: SkillItem) {
-  return {
-    name: clampStr(skill.name, BLUEPRINT_LIMITS.SKILL_NAME),
-    category: skill.category,
-    level: skill.level,
-    description: clampStr(skill.description, BLUEPRINT_LIMITS.SKILL_DESC),
-    order: Math.max(0, Math.min(500, Math.floor(skill.order))),
-    isPublic: true,
-    subGroup: skill.subGroup || 'other',
-    learningCategory: clampStr(skill.learningCategory || '', BLUEPRINT_LIMITS.LEARNING_CATEGORY),
-    learningStatus: skill.learningStatus || 'Currently Exploring',
-    icon: clampStr(skill.icon || '', BLUEPRINT_LIMITS.LEARNING_ICON),
-  };
+async function ensureOk(resp: Response, fallbackMsg: string): Promise<void> {
+  if (resp.ok) return;
+  const errBody = (await resp.json().catch(() => ({}))) as { error?: string };
+  throw new Error(errBody.error || fallbackMsg);
 }
 
-function buildProjectPayload(project: ProjectItem) {
-  return {
-    title: clampStr(project.title, BLUEPRINT_LIMITS.PROJECT_TITLE),
-    shortDescription: clampStr(project.shortDescription, BLUEPRINT_LIMITS.PROJECT_SHORT),
-    fullDetails: clampStr(project.fullDetails, BLUEPRINT_LIMITS.PROJECT_DETAILS),
-    technologies: sanitizeList(project.technologies, 15, 50),
-    status: clampStr(project.status || 'Active', BLUEPRINT_LIMITS.STATUS),
-    githubUrl: sanitizeUrl(project.githubUrl, BLUEPRINT_LIMITS.URL),
-    liveUrl: sanitizeUrl(project.liveUrl, BLUEPRINT_LIMITS.URL),
-    imageUrl: sanitizeUrl(project.imageUrl, BLUEPRINT_LIMITS.LONG_URL),
-    featured: Boolean(project.featured),
-    order: Math.max(0, Math.min(100, Math.floor(project.order))),
-    isPublic: true,
-    overview: clampStr(project.overview, BLUEPRINT_LIMITS.PROJECT_SECTION),
-    problemStatement: clampStr(project.problemStatement, BLUEPRINT_LIMITS.PROJECT_SECTION),
-    solution: clampStr(project.solution, BLUEPRINT_LIMITS.PROJECT_SECTION),
-    keyFeatures: sanitizeList(project.keyFeatures, 20, 200),
-    roleIntro: clampStr(project.roleIntro, 200),
-    roleContributions: sanitizeList(project.roleContributions, 20, 200),
-    challengesAndLearning: sanitizeList(project.challengesAndLearning, 20, 200),
-    statusDetail: clampStr(project.statusDetail, BLUEPRINT_LIMITS.PROJECT_STATUS_DETAIL),
-  };
+export async function seedInitialPortfolioToServer(): Promise<void> {
+  const authHeaders = getOwnerAuthHeaders();
+  const resp = await fetch('/api/portfolio/seed', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify({
+      profile: buildProfilePayload(DEFAULT_PROFILE),
+      skills: DEFAULT_SKILLS,
+      codingProfiles: DEFAULT_CODING_PROFILES,
+      projects: DEFAULT_PROJECTS,
+      education: DEFAULT_EDUCATION,
+      semesters: DEFAULT_SEMESTERS,
+    }),
+  });
+  await ensureOk(resp, 'Unable to initialize server portfolio data.');
 }
 
-export async function seedInitialPortfolioToFirestore(): Promise<void> {
-  try {
-    const batch = writeBatch(db);
-    const now = serverTimestamp();
+export async function migrateLocalDocumentsToServer(): Promise<{
+  marksheets: number;
+  resume: boolean;
+  photo: boolean;
+  credentials: number;
+}> {
+  getOwnerAuthHeaders();
+  let marksheetsCount = 0;
+  let resumeMigrated = false;
+  let photoMigrated = false;
+  let credentialsCount = 0;
 
-    batch.set(doc(db, 'portfolioProfile', 'main'), {
-      ...buildProfilePayload(DEFAULT_PROFILE),
-      updatedAt: now,
-    });
+  const remoteSnapshot = await fetch('/api/portfolio', { cache: 'no-store' })
+    .then((r) => (r.ok ? r.json() : {}))
+    .catch(() => ({})) as {
+    marksheets?: Record<string, { filePath?: string }>;
+    resume?: { filePath?: string } | null;
+    profilePhoto?: { filePath?: string | null; deleted?: boolean } | null;
+    credentials?: {
+      certificates?: Array<{ id: string }>;
+      achievements?: Array<{ id: string }>;
+      workshops?: Array<{ id: string }>;
+    };
+  };
 
-    DEFAULT_SKILLS.forEach((skill) => {
-      batch.set(doc(db, 'skills', sanitizeId(skill.id)), {
-        ...buildSkillPayload(skill),
-        updatedAt: now,
-      });
-    });
-
-    DEFAULT_CODING_PROFILES.forEach((cp) => {
-      batch.set(doc(db, 'codingProfiles', sanitizeId(cp.id)), {
-        platform: clampStr(cp.platform, 60),
-        username: clampStr(cp.username, 100),
-        profileUrl: sanitizeUrl(cp.profileUrl, BLUEPRINT_LIMITS.URL),
-        order: cp.order,
-        isPublic: true,
-        updatedAt: now,
-      });
-    });
-
-    DEFAULT_PROJECTS.forEach((proj) => {
-      batch.set(doc(db, 'projects', sanitizeId(proj.id)), {
-        ...buildProjectPayload(proj),
-        createdAt: now,
-        updatedAt: now,
-      });
-    });
-
-    batch.set(doc(db, 'educationProfile', 'main'), {
-      ...DEFAULT_EDUCATION,
-      updatedAt: now,
-    });
-
-    DEFAULT_SEMESTERS.forEach((sem) => {
-      batch.set(doc(db, 'semesters', sanitizeId(sem.id)), {
-        semesterNumber: sem.semesterNumber,
-        sgpa: clampStr(sem.sgpa, BLUEPRINT_LIMITS.PERCENTAGE),
-        marksheetUrl: sanitizeUrl(sem.marksheetUrl, BLUEPRINT_LIMITS.LONG_URL),
-        marksheetName: clampStr(sem.marksheetName, BLUEPRINT_LIMITS.FILENAME),
-        isPublic: true,
-        updatedAt: now,
-      });
-    });
-
-    batch.set(doc(db, 'resumeDoc', 'main'), {
-      fileName: clampStr(DEFAULT_RESUME.fileName, BLUEPRINT_LIMITS.FILENAME),
-      fileUrl: sanitizeUrl(DEFAULT_RESUME.fileUrl, BLUEPRINT_LIMITS.LONG_URL),
-      updatedAt: now,
-    });
-
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, 'portfolioSeed');
+  const localMarksheets = await listAllLocalMarksheetsWithBlobs().catch(() => []);
+  for (const ms of localMarksheets) {
+    if (!remoteSnapshot.marksheets?.[ms.id]?.filePath && ms.blob && ms.blob.size > 0) {
+      const file = new File([ms.blob], ms.fileName, { type: ms.mimeType });
+      await savePrivateMarksheet(ms.id, file);
+      marksheetsCount += 1;
+    }
   }
+
+  const localResume = await getLocalResumeRecord().catch(() => null);
+  if (!remoteSnapshot.resume?.filePath && localResume && localResume.blob && localResume.blob.size > 0) {
+    const file = new File([localResume.blob], localResume.fileName, { type: 'application/pdf' });
+    await savePrivateResume(file);
+    resumeMigrated = true;
+  }
+
+  const localPhoto = await getLocalResumePhoto().catch(() => null);
+  if (
+    !remoteSnapshot.profilePhoto?.filePath &&
+    !remoteSnapshot.profilePhoto?.deleted &&
+    localPhoto &&
+    !localPhoto.deleted &&
+    localPhoto.blob &&
+    localPhoto.blob.size > 0
+  ) {
+    const file = new File([localPhoto.blob], localPhoto.fileName || 'profile-photo.jpg', {
+      type: localPhoto.mimeType,
+    });
+    await savePrivateResumePhoto(file);
+    photoMigrated = true;
+  }
+
+  const localCreds = await listAllLocalCredentialsForMigration();
+  const existingCertIds = new Set((remoteSnapshot.credentials?.certificates || []).map((c) => c.id));
+  for (const cert of localCreds.certificates) {
+    if (!existingCertIds.has(cert.id) && cert.blob) {
+      const file = new File([cert.blob], cert.fileName, { type: cert.mimeType });
+      await savePrivateCertificate({
+        id: cert.id,
+        title: cert.title,
+        organization: cert.organization,
+        issueDate: cert.issueDate,
+        category: cert.category,
+        skills: cert.skills,
+        credentialId: cert.credentialId,
+        credentialUrl: cert.credentialUrl,
+        isPublic: true,
+        file,
+      });
+      credentialsCount += 1;
+    }
+  }
+
+  const existingAchIds = new Set((remoteSnapshot.credentials?.achievements || []).map((a) => a.id));
+  for (const ach of localCreds.achievements) {
+    if (!existingAchIds.has(ach.id)) {
+      const file =
+        ach.blob && ach.fileName && ach.mimeType
+          ? new File([ach.blob], ach.fileName, { type: ach.mimeType })
+          : null;
+      await savePrivateAchievement({
+        id: ach.id,
+        title: ach.title,
+        organization: ach.organization,
+        date: ach.date,
+        description: ach.description,
+        result: ach.result,
+        isPublic: true,
+        file,
+      });
+      credentialsCount += 1;
+    }
+  }
+
+  const existingWorkIds = new Set((remoteSnapshot.credentials?.workshops || []).map((w) => w.id));
+  for (const work of localCreds.workshops) {
+    if (!existingWorkIds.has(work.id)) {
+      const file =
+        work.blob && work.fileName && work.mimeType
+          ? new File([work.blob], work.fileName, { type: work.mimeType })
+          : null;
+      await savePrivateWorkshop({
+        id: work.id,
+        title: work.title,
+        organization: work.organization,
+        entryType: work.entryType,
+        durationOrDate: work.durationOrDate,
+        skills: work.skills,
+        description: work.description,
+        isPublic: true,
+        file,
+      });
+      credentialsCount += 1;
+    }
+  }
+
+  if (localCreds.highlights?.problemsSolved) {
+    await saveProblemsSolvedCount(localCreds.highlights.problemsSolved).catch(() => undefined);
+  }
+
+  return {
+    marksheets: marksheetsCount,
+    resume: resumeMigrated,
+    photo: photoMigrated,
+    credentials: credentialsCount,
+  };
 }
 
 export async function savePortfolioProfile(profile: PortfolioProfile): Promise<void> {
-  const path = 'portfolioProfile/main';
-  try {
-    await setDoc(doc(db, 'portfolioProfile', 'main'), {
-      ...buildProfilePayload(profile),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  const authHeaders = getOwnerAuthHeaders();
+  const resp = await fetch('/api/portfolio/profile', {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify(buildProfilePayload(profile)),
+  });
+  await ensureOk(resp, 'Unable to save profile details.');
 }
 
 export async function saveSkillItem(skill: SkillItem): Promise<void> {
-  const id = sanitizeId(skill.id);
-  const path = `skills/${id}`;
-  try {
-    await setDoc(doc(db, 'skills', id), {
-      ...buildSkillPayload(skill),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  const authHeaders = getOwnerAuthHeaders();
+  const resp = await fetch(`/api/portfolio/skills/${encodeURIComponent(skill.id)}`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify(skill),
+  });
+  await ensureOk(resp, 'Unable to save skill.');
 }
 
 export async function deleteSkillItem(skillId: string): Promise<void> {
-  const id = sanitizeId(skillId);
-  try {
-    await deleteDoc(doc(db, 'skills', id));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `skills/${id}`);
-  }
+  const authHeaders = getOwnerAuthHeaders();
+  const resp = await fetch(`/api/portfolio/skills/${encodeURIComponent(skillId)}`, {
+    method: 'DELETE',
+    headers: authHeaders,
+  });
+  await ensureOk(resp, 'Unable to delete skill.');
 }
 
 export async function saveCodingProfile(profile: CodingProfile): Promise<void> {
-  const id = sanitizeId(profile.id);
-  const path = `codingProfiles/${id}`;
-  try {
-    await setDoc(doc(db, 'codingProfiles', id), {
-      platform: clampStr(profile.platform, 60),
-      username: clampStr(profile.username, 100),
-      profileUrl: sanitizeUrl(profile.profileUrl, BLUEPRINT_LIMITS.URL),
-      order: Math.max(0, Math.min(100, Math.floor(profile.order))),
-      isPublic: true,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  const authHeaders = getOwnerAuthHeaders();
+  const resp = await fetch(`/api/portfolio/coding-profiles/${encodeURIComponent(profile.id)}`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify(profile),
+  });
+  await ensureOk(resp, 'Unable to save coding profile.');
 }
 
 export async function saveProjectItem(project: ProjectItem): Promise<void> {
-  const id = sanitizeId(project.id);
-  const path = `projects/${id}`;
-  try {
-    const docRef = doc(db, 'projects', id);
-    const existingSnap = await getDoc(docRef);
-    const createdAtValue = existingSnap.exists()
-      ? existingSnap.data().createdAt
-      : serverTimestamp();
-
-    await setDoc(docRef, {
-      ...buildProjectPayload(project),
-      createdAt: createdAtValue,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  const authHeaders = getOwnerAuthHeaders();
+  const resp = await fetch(`/api/portfolio/projects/${encodeURIComponent(project.id)}`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify(project),
+  });
+  await ensureOk(resp, 'Unable to save project.');
 }
 
 export async function deleteProjectItem(projectId: string): Promise<void> {
-  const id = sanitizeId(projectId);
-  try {
-    await deleteDoc(doc(db, 'projects', id));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `projects/${id}`);
-  }
+  const authHeaders = getOwnerAuthHeaders();
+  const resp = await fetch(`/api/portfolio/projects/${encodeURIComponent(projectId)}`, {
+    method: 'DELETE',
+    headers: authHeaders,
+  });
+  await ensureOk(resp, 'Unable to delete project.');
 }
 
 export async function saveEducationProfile(edu: EducationProfile): Promise<void> {
-  const path = 'educationProfile/main';
-  try {
-    await setDoc(doc(db, 'educationProfile', 'main'), {
-      tenthSchoolName: clampStr(edu.tenthSchoolName, BLUEPRINT_LIMITS.SCHOOL_NAME),
-      tenthPercentage: clampStr(edu.tenthPercentage, BLUEPRINT_LIMITS.PERCENTAGE),
-      tenthMarksheetUrl: sanitizeUrl(edu.tenthMarksheetUrl, BLUEPRINT_LIMITS.LONG_URL),
-      tenthMarksheetName: clampStr(edu.tenthMarksheetName, BLUEPRINT_LIMITS.FILENAME),
-      twelfthSchoolName: clampStr(edu.twelfthSchoolName, BLUEPRINT_LIMITS.SCHOOL_NAME),
-      twelfthPercentage: clampStr(edu.twelfthPercentage, BLUEPRINT_LIMITS.PERCENTAGE),
-      twelfthMarksheetUrl: sanitizeUrl(edu.twelfthMarksheetUrl, BLUEPRINT_LIMITS.LONG_URL),
-      twelfthMarksheetName: clampStr(edu.twelfthMarksheetName, BLUEPRINT_LIMITS.FILENAME),
-      collegeName: clampStr(edu.collegeName, BLUEPRINT_LIMITS.SCHOOL_NAME),
-      collegeLocation: clampStr(
-        edu.collegeLocation || DEFAULT_EDUCATION.collegeLocation,
-        BLUEPRINT_LIMITS.LOCATION,
-      ),
-      degree: clampStr(edu.degree, BLUEPRINT_LIMITS.SCHOOL_NAME),
-      duration: clampStr(edu.duration, 60),
-      currentYear: clampStr(edu.currentYear, 60),
-      currentCgpa: clampStr(edu.currentCgpa, BLUEPRINT_LIMITS.PERCENTAGE),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  const authHeaders = getOwnerAuthHeaders();
+  const resp = await fetch('/api/portfolio/education', {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify(edu),
+  });
+  await ensureOk(resp, 'Unable to save education details.');
 }
 
 export async function saveSemesterRecord(sem: SemesterRecord): Promise<void> {
-  const id = sanitizeId(sem.id || `sem-${sem.semesterNumber}`);
-  const path = `semesters/${id}`;
-  try {
-    await setDoc(doc(db, 'semesters', id), {
-      semesterNumber: Math.max(1, Math.min(8, Math.floor(sem.semesterNumber))),
-      sgpa: clampStr(sem.sgpa, BLUEPRINT_LIMITS.PERCENTAGE),
-      marksheetUrl: sanitizeUrl(sem.marksheetUrl, BLUEPRINT_LIMITS.LONG_URL),
-      marksheetName: clampStr(sem.marksheetName, BLUEPRINT_LIMITS.FILENAME),
-      isPublic: true,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  const authHeaders = getOwnerAuthHeaders();
+  const resp = await fetch(`/api/portfolio/semesters/${sem.semesterNumber}`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify(sem),
+  });
+  await ensureOk(resp, 'Unable to save semester SGPA.');
 }
 
-export async function saveCertificateItem(cert: CertificateItem): Promise<void> {
-  const id = sanitizeId(cert.id);
-  const path = `certificates/${id}`;
-  try {
-    const docRef = doc(db, 'certificates', id);
-    const existingSnap = await getDoc(docRef);
-    const createdAtValue = existingSnap.exists()
-      ? existingSnap.data().createdAt
-      : serverTimestamp();
-
-    await setDoc(docRef, {
-      title: clampStr(cert.title, BLUEPRINT_LIMITS.CERT_TITLE),
-      category: cert.category,
-      organization: clampStr(cert.organization, BLUEPRINT_LIMITS.CERT_ORG),
-      issueDate: clampStr(cert.issueDate, BLUEPRINT_LIMITS.CERT_DATE),
-      fileUrl: sanitizeUrl(cert.fileUrl, BLUEPRINT_LIMITS.LONG_URL),
-      certificateUrl: sanitizeUrl(cert.certificateUrl, BLUEPRINT_LIMITS.LONG_URL),
-      description: clampStr(cert.description, BLUEPRINT_LIMITS.CERT_DESC),
-      isPublic: true,
-      createdAt: createdAtValue,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+export async function saveCertificateItem(_cert: CertificateItem): Promise<void> {
+  getOwnerAuthHeaders();
 }
 
 export async function deleteCertificateItem(certId: string): Promise<void> {
-  const id = sanitizeId(certId);
-  try {
-    await deleteDoc(doc(db, 'certificates', id));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `certificates/${id}`);
-  }
+  const authHeaders = getOwnerAuthHeaders();
+  const resp = await fetch(`/api/portfolio/credentials/certificate/${encodeURIComponent(certId)}`, {
+    method: 'DELETE',
+    headers: authHeaders,
+  });
+  await ensureOk(resp, 'Unable to delete certificate.');
 }
 
-export async function saveResumeDocument(resume: ResumeDocument): Promise<void> {
-  const path = 'resumeDoc/main';
-  try {
-    await setDoc(doc(db, 'resumeDoc', 'main'), {
-      fileName: clampStr(resume.fileName, BLUEPRINT_LIMITS.FILENAME),
-      fileUrl: sanitizeUrl(resume.fileUrl, BLUEPRINT_LIMITS.LONG_URL),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+export async function saveResumeDocument(_resume: ResumeDocument): Promise<void> {
+  getOwnerAuthHeaders();
 }
 
 export async function submitContactMessage(payload: {
@@ -589,68 +554,62 @@ export async function submitContactMessage(payload: {
   subject: string;
   message: string;
 }): Promise<void> {
-  const id = sanitizeId(`msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
-  const path = `contactMessages/${id}`;
-  try {
-    await setDoc(doc(db, 'contactMessages', id), {
-      name: clampStr(payload.name, 120),
-      email: clampStr(payload.email, BLUEPRINT_LIMITS.EMAIL),
-      subject: clampStr(payload.subject, BLUEPRINT_LIMITS.MESSAGE_SUBJECT),
-      message: clampStr(payload.message, BLUEPRINT_LIMITS.MESSAGE_BODY),
-      createdAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
+  const resp = await fetch('/api/contact', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  await ensureOk(resp, 'Unable to send message.');
 }
 
 export async function fetchAdminContactMessages(): Promise<ContactMessage[]> {
-  const path = 'contactMessages';
-  try {
-    const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(50));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data() as {
-        name: string;
-        email: string;
-        subject: string;
-        message: string;
-        createdAt?: Timestamp;
-      };
-      return {
-        id: d.id,
-        name: data.name,
-        email: data.email,
-        subject: data.subject,
-        message: data.message,
-        createdAtLabel: data.createdAt?.toDate
-          ? data.createdAt.toDate().toLocaleString()
-          : 'Just now',
-      };
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  const authHeaders = getOwnerAuthHeaders();
+  const resp = await fetch('/api/contact', {
+    headers: authHeaders,
+    cache: 'no-store',
+  });
+  await ensureOk(resp, 'Unable to load contact messages.');
+  const data = (await resp.json()) as {
+    messages?: Array<{
+      id: string;
+      name: string;
+      email: string;
+      subject: string;
+      message: string;
+      createdAt?: string;
+    }>;
+  };
+  return (data.messages || []).map((row) => ({
+    id: String(row.id),
+    name: String(row.name),
+    email: String(row.email),
+    subject: String(row.subject),
+    message: String(row.message),
+    createdAtLabel: row.createdAt ? new Date(String(row.createdAt)).toLocaleString() : 'Just now',
+  }));
 }
 
 export async function deleteContactMessage(messageId: string): Promise<void> {
-  const id = sanitizeId(messageId);
-  try {
-    await deleteDoc(doc(db, 'contactMessages', id));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `contactMessages/${id}`);
-  }
+  const authHeaders = getOwnerAuthHeaders();
+  const resp = await fetch(`/api/contact/${encodeURIComponent(messageId)}`, {
+    method: 'DELETE',
+    headers: authHeaders,
+  });
+  await ensureOk(resp, 'Unable to remove message.');
 }
 
 export async function uploadPortfolioFile(
-  folder: 'resume' | 'marksheets' | 'certificates' | 'profile',
+  folder: 'resume' | 'marksheets' | 'certificates' | 'profile-photo',
   file: File,
 ): Promise<{ url: string; fileName: string }> {
-  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-  const storageRef = ref(storage, `portfolio/${folder}/${Date.now()}-${safeName}`);
-  await uploadBytes(storageRef, file, {
-    contentType: file.type || 'application/octet-stream',
-  });
-  const url = await getDownloadURL(storageRef);
-  return { url, fileName: file.name };
+  const uploaded = await uploadBinaryDocument(
+    folder,
+    file,
+    file.name,
+    file.type || 'application/octet-stream',
+  );
+  return {
+    url: `/api/documents/${uploaded.filePath}`,
+    fileName: file.name,
+  };
 }

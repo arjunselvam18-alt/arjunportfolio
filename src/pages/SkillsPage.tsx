@@ -416,7 +416,8 @@ export const SkillsPage: React.FC = () => {
     profile,
     skills,
     codingProfiles,
-    isAdmin,
+    isEditVerified,
+    requestOwnerAction,
     upsertSkill,
     removeSkill,
     updateCodingProfile,
@@ -582,26 +583,24 @@ export const SkillsPage: React.FC = () => {
               </div>
             </div>
 
-            {isAdmin && (
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => openSkillModal(skill)}
-                  aria-label={`Edit ${skill.name}`}
-                  className="p-1.5 text-[#8A786B] hover:text-[#2C1E16] transition-colors"
-                >
-                  <Edit3 className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDeleteTarget(skill)}
-                  aria-label={`Delete ${skill.name}`}
-                  className="p-1.5 text-[#8A786B] hover:text-[#8E3B2E] transition-colors"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => requestOwnerAction(() => openSkillModal(skill))}
+                aria-label={`Edit ${skill.name}`}
+                className="p-1.5 text-[#8A786B] hover:text-[#2C1E16] transition-colors"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => requestOwnerAction(() => setDeleteTarget(skill))}
+                aria-label={`Delete ${skill.name}`}
+                className="p-1.5 text-[#8A786B] hover:text-[#8E3B2E] transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
 
           {skill.description && (
@@ -632,22 +631,23 @@ export const SkillsPage: React.FC = () => {
             ))}
           </div>
 
-          {isAdmin && (
-            <div className="pt-1">
-              <label className="sr-only">Skill level for {skill.name}</label>
-              <select
-                value={skill.level}
-                onChange={(e) => void handleLevelChange(skill, e.target.value as SkillLevel)}
-                className="w-full rounded-xl border border-[#D6CABB] bg-[#FBF8F3] px-3 py-2 text-xs text-[#2C1E16]"
-              >
-                {SKILL_LEVELS.map((lvl, idx) => (
-                  <option key={lvl} value={lvl}>
-                    Level {idx + 1} — {lvl}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
+          <div className="pt-1">
+            <label className="sr-only">Skill level for {skill.name}</label>
+            <select
+              value={skill.level}
+              onChange={(e) => {
+                const nextLevel = e.target.value as SkillLevel;
+                requestOwnerAction(() => void handleLevelChange(skill, nextLevel));
+              }}
+              className="w-full rounded-xl border border-[#D6CABB] bg-[#FBF8F3] px-3 py-2 text-xs text-[#2C1E16]"
+            >
+              {SKILL_LEVELS.map((lvl, idx) => (
+                <option key={lvl} value={lvl}>
+                  Level {idx + 1} — {lvl}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
       </article>
     );
@@ -698,16 +698,14 @@ export const SkillsPage: React.FC = () => {
           </p>
         </div>
 
-        {isAdmin && (
-          <button
-            type="button"
-            onClick={() => openSkillModal()}
-            className="inline-flex items-center gap-1.5 px-5 py-2.5 text-xs font-medium rounded-full bg-[#2C1E16] text-[#FBF8F3] hover:bg-[#3E2B20] transition-colors self-start sm:self-auto whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Add Skill
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => requestOwnerAction(() => openSkillModal())}
+          className="inline-flex items-center gap-1.5 px-5 py-2.5 text-xs font-medium rounded-full bg-[#2C1E16] text-[#FBF8F3] hover:bg-[#3E2B20] transition-colors self-start sm:self-auto whitespace-nowrap"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          Add Skill
+        </button>
       </div>
 
       {/* 1. Technical Skills (Level 6 Advanced Only) */}
@@ -791,26 +789,24 @@ export const SkillsPage: React.FC = () => {
                     <h3 className="font-display text-base font-semibold text-[#2C1E16]">
                       {item.name}
                     </h3>
-                    {isAdmin && (
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => openSkillModal(item)}
-                          aria-label={`Edit ${item.name}`}
-                          className="p-1 text-[#8A786B] hover:text-[#2C1E16]"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setDeleteTarget(item)}
-                          aria-label={`Delete ${item.name}`}
-                          className="p-1 text-[#8A786B] hover:text-[#8E3B2E]"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    )}
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => requestOwnerAction(() => openSkillModal(item))}
+                        aria-label={`Edit ${item.name}`}
+                        className="p-1 text-[#8A786B] hover:text-[#2C1E16]"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => requestOwnerAction(() => setDeleteTarget(item))}
+                        aria-label={`Delete ${item.name}`}
+                        className="p-1 text-[#8A786B] hover:text-[#8E3B2E]"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                   {item.description && (
                     <p className="text-xs text-[#726155] leading-relaxed">{item.description}</p>
@@ -842,21 +838,20 @@ export const SkillsPage: React.FC = () => {
                     ))}
                   </div>
 
-                  {isAdmin && (
-                    <select
-                      value={item.level}
-                      onChange={(e) =>
-                        void handleLevelChange(item, e.target.value as SkillLevel)
-                      }
-                      className="w-full rounded-xl border border-[#D6CABB] bg-[#FBF8F3] px-3 py-1.5 text-xs text-[#2C1E16]"
-                    >
-                      {SKILL_LEVELS.map((lvl, idx) => (
-                        <option key={lvl} value={lvl}>
-                          Level {idx + 1} — {lvl}
-                        </option>
-                      ))}
-                    </select>
-                  )}
+                  <select
+                    value={item.level}
+                    onChange={(e) => {
+                      const nextLevel = e.target.value as SkillLevel;
+                      requestOwnerAction(() => void handleLevelChange(item, nextLevel));
+                    }}
+                    className="w-full rounded-xl border border-[#D6CABB] bg-[#FBF8F3] px-3 py-1.5 text-xs text-[#2C1E16]"
+                  >
+                    {SKILL_LEVELS.map((lvl, idx) => (
+                      <option key={lvl} value={lvl}>
+                        Level {idx + 1} — {lvl}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
             );
@@ -897,23 +892,23 @@ export const SkillsPage: React.FC = () => {
                       </h3>
                     </div>
 
-                    {isAdmin && (
-                      <button
-                        type="button"
-                        onClick={() => {
+                    <button
+                      type="button"
+                      onClick={() =>
+                        requestOwnerAction(() => {
                           setFormError(null);
                           setEditingCp({
                             ...cp,
                             username: displayUsername,
                             profileUrl: targetUrl,
                           });
-                        }}
-                        aria-label={`Edit ${cp.platform} profile`}
-                        className="p-1.5 text-[#8A786B] hover:text-[#2C1E16] transition-colors shrink-0"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+                        })
+                      }
+                      aria-label={`Edit ${cp.platform} profile`}
+                      className="p-1.5 text-[#8A786B] hover:text-[#2C1E16] transition-colors shrink-0"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
 
                   <div className="border-t border-[#E3DACD] pt-3 text-xs space-y-1">
@@ -1018,7 +1013,7 @@ export const SkillsPage: React.FC = () => {
       </section>
 
       {/* Owner-Only Add/Edit Skill Modal */}
-      {editingSkill && isAdmin && (
+      {editingSkill && isEditVerified && (
         <div
           role="dialog"
           aria-modal="true"
@@ -1161,7 +1156,7 @@ export const SkillsPage: React.FC = () => {
       )}
 
       {/* Owner-Only Delete Skill Confirmation Dialog */}
-      {deleteTarget && isAdmin && (
+      {deleteTarget && isEditVerified && (
         <div
           role="alertdialog"
           aria-modal="true"
@@ -1205,7 +1200,7 @@ export const SkillsPage: React.FC = () => {
       )}
 
       {/* Owner-Only Edit Coding Platform Modal */}
-      {editingCp && isAdmin && (
+      {editingCp && isEditVerified && (
         <div
           role="dialog"
           aria-modal="true"
