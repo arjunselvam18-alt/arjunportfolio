@@ -8,7 +8,12 @@ import {
   DEFAULT_SEMESTERS,
   DEFAULT_SKILLS,
 } from '../data/defaultPortfolio';
-import { getOwnerAuthHeaders, uploadBinaryDocument } from '../lib/ownerAuth';
+import {
+  getDocumentFetchUrl,
+  getOptionalOwnerAuthHeaders,
+  getOwnerAuthHeaders,
+  uploadBinaryDocument,
+} from '../lib/ownerAuth';
 import {
   BLUEPRINT_LIMITS,
   CertificateItem,
@@ -43,7 +48,7 @@ function clampStr(value: string | undefined, maxLen: number): string {
 export function isValidPortfolioUrl(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed) return true;
-  if (trimmed.startsWith('/src/assets/')) return true;
+  if (trimmed.startsWith('/src/assets/') || trimmed.startsWith('/api/documents/')) return true;
   try {
     const parsed = new URL(trimmed);
     return parsed.protocol === 'https:' || parsed.protocol === 'http:';
@@ -58,7 +63,8 @@ function sanitizeUrl(value: string | undefined, maxLen: number): string {
   if (
     trimmed.startsWith('https://') ||
     trimmed.startsWith('http://') ||
-    trimmed.startsWith('/src/assets/')
+    trimmed.startsWith('/src/assets/') ||
+    trimmed.startsWith('/api/documents/')
   ) {
     return trimmed;
   }
@@ -96,7 +102,7 @@ function normalizeSkill(raw: Record<string, unknown>): SkillItem {
     level: (raw.level as SkillItem['level']) ?? fallback?.level ?? 'Intermediate',
     description: String(raw.description ?? fallback?.description ?? ''),
     order: Number(raw.order ?? fallback?.order ?? 0),
-    isPublic: true,
+    isPublic: raw.isPublic !== false,
     subGroup: (raw.subGroup as SkillItem['subGroup']) ?? fallback?.subGroup,
     learningCategory: String(raw.learningCategory ?? fallback?.learningCategory ?? ''),
     learningStatus:
@@ -123,7 +129,7 @@ function normalizeProject(raw: Record<string, unknown>): ProjectItem {
     imageUrl: String(raw.imageUrl ?? fallback?.imageUrl ?? ''),
     featured: Boolean(raw.featured ?? fallback?.featured),
     order: Number(raw.order ?? fallback?.order ?? 0),
-    isPublic: true,
+    isPublic: raw.isPublic !== false,
     overview: String(raw.overview ?? fallback?.overview ?? ''),
     problemStatement: String(raw.problemStatement ?? fallback?.problemStatement ?? ''),
     solution: String(raw.solution ?? fallback?.solution ?? ''),
@@ -155,7 +161,10 @@ export async function fetchPublicPortfolioData(_isOwner = true): Promise<Portfol
   };
 
   try {
-    const resp = await fetch('/api/portfolio', { cache: 'no-store' });
+    const resp = await fetch('/api/portfolio', {
+      cache: 'no-store',
+      headers: getOptionalOwnerAuthHeaders(),
+    });
     if (!resp.ok) {
       return result;
     }
@@ -168,22 +177,36 @@ export async function fetchPublicPortfolioData(_isOwner = true): Promise<Portfol
       projects?: Array<Record<string, unknown>> | null;
       education?: Partial<EducationProfile> | null;
       semesters?: Array<Record<string, unknown>> | null;
-      resume?: { fileName?: string; updatedAt?: string } | null;
+      resume?: {
+        fileName?: string;
+        filePath?: string;
+        blobUrl?: string;
+        isPublic?: boolean;
+        updatedAt?: string;
+      } | null;
     };
+
+    const hasRemoteData = Boolean(remote.hasRemoteData);
 
     if (remote.profile) {
       result.profile = {
         ...DEFAULT_PROFILE,
         ...remote.profile,
       };
-      result.hasRemoteProfile = Boolean(remote.hasRemoteData ?? true);
+      result.hasRemoteProfile = hasRemoteData || true;
+    } else if (hasRemoteData) {
+      result.hasRemoteProfile = true;
     }
 
-    if (Array.isArray(remote.skills) && remote.skills.length > 0) {
+    // Respect intentionally emptied or all-private arrays when DB has been initialized
+    if (Array.isArray(remote.skills) && (remote.skills.length > 0 || hasRemoteData)) {
       result.skills = remote.skills.map(normalizeSkill).sort((a, b) => a.order - b.order);
     }
 
-    if (Array.isArray(remote.codingProfiles) && remote.codingProfiles.length > 0) {
+    if (
+      Array.isArray(remote.codingProfiles) &&
+      (remote.codingProfiles.length > 0 || hasRemoteData)
+    ) {
       result.codingProfiles = remote.codingProfiles
         .map((row) => ({
           id: String(row.id),
@@ -191,12 +214,12 @@ export async function fetchPublicPortfolioData(_isOwner = true): Promise<Portfol
           username: String(row.username || ''),
           profileUrl: String(row.profileUrl || ''),
           order: Number(row.order ?? 0),
-          isPublic: true,
+          isPublic: row.isPublic !== false,
         }))
         .sort((a, b) => a.order - b.order);
     }
 
-    if (Array.isArray(remote.projects) && remote.projects.length > 0) {
+    if (Array.isArray(remote.projects) && (remote.projects.length > 0 || hasRemoteData)) {
       result.projects = remote.projects.map(normalizeProject).sort((a, b) => a.order - b.order);
     }
 
@@ -207,7 +230,7 @@ export async function fetchPublicPortfolioData(_isOwner = true): Promise<Portfol
       };
     }
 
-    if (Array.isArray(remote.semesters) && remote.semesters.length > 0) {
+    if (Array.isArray(remote.semesters) && (remote.semesters.length > 0 || hasRemoteData)) {
       const remoteMap = new Map<number, SemesterRecord>();
       remote.semesters.forEach((row) => {
         const semNum = Number(row.semesterNumber);
@@ -217,16 +240,19 @@ export async function fetchPublicPortfolioData(_isOwner = true): Promise<Portfol
           sgpa: String(row.sgpa || ''),
           marksheetUrl: '',
           marksheetName: '',
-          isPublic: true,
+          isPublic: row.isPublic !== false,
         });
       });
       result.semesters = DEFAULT_SEMESTERS.map((sem) => remoteMap.get(sem.semesterNumber) || sem);
     }
 
     if (remote.resume) {
+      const resumeIsPublic = remote.resume.isPublic === true;
       result.resume = {
         fileName: String(remote.resume.fileName || ''),
-        fileUrl: '',
+        fileUrl: remote.resume.filePath
+          ? getDocumentFetchUrl(remote.resume.filePath, remote.resume.blobUrl, resumeIsPublic)
+          : '',
         updatedAtLabel: remote.resume.updatedAt
           ? new Date(String(remote.resume.updatedAt)).toLocaleDateString()
           : undefined,
@@ -308,13 +334,16 @@ export async function migrateLocalDocumentsToServer(): Promise<{
   photo: boolean;
   credentials: number;
 }> {
-  getOwnerAuthHeaders();
+  const authHeaders = getOwnerAuthHeaders();
   let marksheetsCount = 0;
   let resumeMigrated = false;
   let photoMigrated = false;
   let credentialsCount = 0;
 
-  const remoteSnapshot = await fetch('/api/portfolio', { cache: 'no-store' })
+  const remoteSnapshot = await fetch('/api/portfolio', {
+    cache: 'no-store',
+    headers: authHeaders,
+  })
     .then((r) => (r.ok ? r.json() : {}))
     .catch(() => ({})) as {
     marksheets?: Record<string, { filePath?: string }>;
@@ -327,11 +356,12 @@ export async function migrateLocalDocumentsToServer(): Promise<{
     };
   };
 
+  // Marksheets are always migrated strictly as private documents (never public)
   const localMarksheets = await listAllLocalMarksheetsWithBlobs().catch(() => []);
   for (const ms of localMarksheets) {
     if (!remoteSnapshot.marksheets?.[ms.id]?.filePath && ms.blob && ms.blob.size > 0) {
       const file = new File([ms.blob], ms.fileName, { type: ms.mimeType });
-      await savePrivateMarksheet(ms.id, file);
+      await savePrivateMarksheet(ms.id, file, false);
       marksheetsCount += 1;
     }
   }
@@ -339,7 +369,7 @@ export async function migrateLocalDocumentsToServer(): Promise<{
   const localResume = await getLocalResumeRecord().catch(() => null);
   if (!remoteSnapshot.resume?.filePath && localResume && localResume.blob && localResume.blob.size > 0) {
     const file = new File([localResume.blob], localResume.fileName, { type: 'application/pdf' });
-    await savePrivateResume(file);
+    await savePrivateResume(file, undefined, localResume.isPublic !== false);
     resumeMigrated = true;
   }
 
@@ -373,7 +403,7 @@ export async function migrateLocalDocumentsToServer(): Promise<{
         skills: cert.skills,
         credentialId: cert.credentialId,
         credentialUrl: cert.credentialUrl,
-        isPublic: true,
+        isPublic: cert.isPublic !== false,
         file,
       });
       credentialsCount += 1;
@@ -394,7 +424,7 @@ export async function migrateLocalDocumentsToServer(): Promise<{
         date: ach.date,
         description: ach.description,
         result: ach.result,
-        isPublic: true,
+        isPublic: ach.isPublic !== false,
         file,
       });
       credentialsCount += 1;
@@ -416,7 +446,7 @@ export async function migrateLocalDocumentsToServer(): Promise<{
         durationOrDate: work.durationOrDate,
         skills: work.skills,
         description: work.description,
-        isPublic: true,
+        isPublic: work.isPublic !== false,
         file,
       });
       credentialsCount += 1;
@@ -531,10 +561,6 @@ export async function saveSemesterRecord(sem: SemesterRecord): Promise<void> {
   await ensureOk(resp, 'Unable to save semester SGPA.');
 }
 
-export async function saveCertificateItem(_cert: CertificateItem): Promise<void> {
-  getOwnerAuthHeaders();
-}
-
 export async function deleteCertificateItem(certId: string): Promise<void> {
   const authHeaders = getOwnerAuthHeaders();
   const resp = await fetch(`/api/portfolio/credentials/certificate/${encodeURIComponent(certId)}`, {
@@ -542,10 +568,6 @@ export async function deleteCertificateItem(certId: string): Promise<void> {
     headers: authHeaders,
   });
   await ensureOk(resp, 'Unable to delete certificate.');
-}
-
-export async function saveResumeDocument(_resume: ResumeDocument): Promise<void> {
-  getOwnerAuthHeaders();
 }
 
 export async function submitContactMessage(payload: {
@@ -602,14 +624,17 @@ export async function uploadPortfolioFile(
   folder: 'resume' | 'marksheets' | 'certificates' | 'profile-photo',
   file: File,
 ): Promise<{ url: string; fileName: string }> {
+  const isPublic = folder !== 'marksheets';
   const uploaded = await uploadBinaryDocument(
     folder,
     file,
     file.name,
     file.type || 'application/octet-stream',
+    undefined,
+    { isPublic },
   );
   return {
-    url: `/api/documents/${uploaded.filePath}`,
+    url: getDocumentFetchUrl(uploaded.filePath, uploaded.blobUrl, isPublic),
     fileName: file.name,
   };
 }

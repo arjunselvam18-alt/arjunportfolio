@@ -240,7 +240,7 @@ export const CertificatesPage: React.FC = () => {
     return () => {
       active = false;
     };
-  }, []);
+  }, [isEditVerified]);
 
   // Escape handler for open modals
   useEffect(() => {

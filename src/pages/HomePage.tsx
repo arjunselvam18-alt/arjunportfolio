@@ -52,6 +52,7 @@ export const HomePage: React.FC = () => {
     isEditVerified,
     requestOwnerAction,
     updateProfile,
+    uploadProfilePhoto,
     showToast,
   } = usePortfolio();
 
@@ -146,9 +147,7 @@ export const HomePage: React.FC = () => {
       setEditingHero(false);
     } catch (err) {
       const msg =
-        err instanceof Error
-          ? 'Unable to save Home changes. Please confirm you are signed in as Owner.'
-          : 'Unable to save Home changes.';
+        err instanceof Error && err.message ? err.message : 'Unable to save Home changes.';
       setFormError(msg);
       showToast(msg);
     } finally {
@@ -690,9 +689,13 @@ export const HomePage: React.FC = () => {
                 folder="profile"
                 accept="image/*"
                 fileUrl={draft.avatarUrl}
-                fileName="Profile Photo"
+                fileName={profilePhoto.fileName || (profilePhoto.url ? 'Profile Photo' : '')}
                 urlLabel="Profile Image URL"
-                onChange={(url) => setDraft({ ...draft, avatarUrl: url })}
+                onUploadFile={async (file) => {
+                  await uploadProfilePhoto(file);
+                  return { url: '', fileName: file.name };
+                }}
+                onChange={(url) => setDraft((prev) => ({ ...prev, avatarUrl: url }))}
               />
             </div>
 

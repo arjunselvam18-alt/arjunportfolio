@@ -39,6 +39,7 @@ interface PendingPhotoPreview {
 export const ResumePage: React.FC = () => {
   const {
     isEditVerified,
+    resumeIsPublic,
     requestOwnerAction,
     assertOwner,
     refreshResumeStatus,
@@ -154,7 +155,7 @@ export const ResumePage: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [replacePdfUrl]);
+  }, [isEditVerified, replacePdfUrl]);
 
   // Escape key closes active confirmation dialogs
   useEffect(() => {
@@ -237,7 +238,12 @@ export const ResumePage: React.FC = () => {
       try {
         assertOwner();
         const hadExisting = Boolean(meta);
-        const saved = await savePrivateResume(file, (pct) => setUploadProgress(pct));
+        const targetIsPublic = meta?.isPublic ?? resumeIsPublic;
+        const saved = await savePrivateResume(
+          file,
+          (pct) => setUploadProgress(pct),
+          targetIsPublic,
+        );
         setMeta({
           id: saved.id,
           fileName: saved.fileName,
@@ -258,7 +264,7 @@ export const ResumePage: React.FC = () => {
         setUploadProgress(null);
       }
     },
-    [assertOwner, meta, refreshResumeStatus, replacePdfUrl, showToast],
+    [assertOwner, meta, refreshResumeStatus, replacePdfUrl, resumeIsPublic, showToast],
   );
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {

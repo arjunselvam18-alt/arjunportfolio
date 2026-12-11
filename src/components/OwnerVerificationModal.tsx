@@ -13,6 +13,7 @@ export const OwnerVerificationModal: React.FC = () => {
   } = usePortfolio();
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [setupToken, setSetupToken] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -22,6 +23,7 @@ export const OwnerVerificationModal: React.FC = () => {
   useEffect(() => {
     setPassword('');
     setConfirmPassword('');
+    setSetupToken('');
     setShowPassword(false);
     setError(null);
     if (verificationModalOpen) {
@@ -63,12 +65,13 @@ export const OwnerVerificationModal: React.FC = () => {
     setVerifying(true);
     try {
       if (isFirstRunClaim) {
-        await claimOwnerPassword(OWNER_EMAIL, password);
+        await claimOwnerPassword(OWNER_EMAIL, password, setupToken || undefined);
       } else {
         await verifyOwnerPasscode(password);
       }
       setPassword('');
       setConfirmPassword('');
+      setSetupToken('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Incorrect owner password');
     } finally {
@@ -201,6 +204,30 @@ export const OwnerVerificationModal: React.FC = () => {
                   if (error) setError(null);
                 }}
                 placeholder="Re-enter owner password"
+                className="w-full rounded-xl border border-[#D6CABB] bg-[#FBF8F3] px-3.5 py-2.5 text-sm text-[#2C1E16] focus:outline-none focus:border-[#8F6D36] disabled:opacity-60"
+              />
+            </div>
+          )}
+
+          {isFirstRunClaim && authStatus.claimTokenRequired && (
+            <div className="space-y-1.5">
+              <label
+                htmlFor="owner-verify-setup-token"
+                className="text-xs font-medium text-[#5A4A3F]"
+              >
+                Setup Authorization Token
+              </label>
+              <input
+                id="owner-verify-setup-token"
+                type="password"
+                required
+                disabled={verifying}
+                value={setupToken}
+                onChange={(e) => {
+                  setSetupToken(e.target.value);
+                  if (error) setError(null);
+                }}
+                placeholder="Enter server CLAIM_SETUP_TOKEN"
                 className="w-full rounded-xl border border-[#D6CABB] bg-[#FBF8F3] px-3.5 py-2.5 text-sm text-[#2C1E16] focus:outline-none focus:border-[#8F6D36] disabled:opacity-60"
               />
             </div>

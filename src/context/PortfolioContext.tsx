@@ -3,6 +3,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -40,14 +41,12 @@ import {
   saveEducationProfile,
   savePortfolioProfile,
   saveProjectItem,
-  saveResumeDocument,
   saveSemesterRecord,
   saveSkillItem,
   seedInitialPortfolioToServer,
   submitContactMessage,
 } from '../services/portfolioService';
 import {
-  deletePrivateResumePhoto,
   getPrivateResumePhoto,
   getPublicResumeStatus,
   markPrivateResumePhotoDeleted,
@@ -139,7 +138,7 @@ interface PortfolioContextValue {
   adminAuthNotice: string | null;
   refreshAuthStatus: () => Promise<void>;
   signInOwner: (email: string, password: string) => Promise<void>;
-  claimOwnerPassword: (email: string, password: string) => Promise<void>;
+  claimOwnerPassword: (email: string, password: string, setupToken?: string) => Promise<void>;
   verifyOwnerPasscode: (password: string) => Promise<void>;
   changeOwnerPassword: (currentPassword: string, newPassword: string) => Promise<void>;
   requestOwnerAction: (action: () => void) => void;
@@ -155,6 +154,7 @@ interface PortfolioContextValue {
   profilePhoto: SharedProfilePhoto;
   profilePhotoLoading: boolean;
   skills: SkillItem[];
+  technicalSkills: SkillItem[];
   codingProfiles: CodingProfile[];
   projects: ProjectItem[];
   education: EducationProfile;
@@ -255,6 +255,10 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       editSessionRemainingMs > 0,
   );
   const isAdmin = ownerEmail === OWNER_EMAIL && isEditVerified;
+  const technicalSkills = useMemo(
+    () => skills.filter((s) => s.category === 'technical'),
+    [skills],
+  );
   const activePage: PageId =
     activeRoute === 'admin-login' || activeRoute === 'admin-dashboard' ? 'home' : activeRoute;
 
@@ -416,21 +420,20 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setResumeExists(resumeStatus.exists);
         setResumeIsPublic(resumeStatus.isPublic);
 
-        if (photoRec) {
+        if (photoRec && !photoRec.deleted && photoRec.blob) {
           applyPhotoRecord(photoRec);
-          if (photoRec.deleted) {
-            setProfile((prev) => ({ ...prev, avatarUrl: '' }));
-          }
+        } else if (data.profile.avatarUrl) {
+          clearProfilePhotoObjectUrl();
+          setProfilePhoto({
+            url: data.profile.avatarUrl,
+            source: data.hasRemoteProfile ? 'cloud' : 'default',
+          });
+        } else if (photoRec?.deleted) {
+          applyPhotoRecord(photoRec);
+          setProfile((prev) => ({ ...prev, avatarUrl: '' }));
         } else {
           clearProfilePhotoObjectUrl();
-          if (data.profile.avatarUrl) {
-            setProfilePhoto({
-              url: data.profile.avatarUrl,
-              source: data.hasRemoteProfile ? 'cloud' : 'default',
-            });
-          } else {
-            setProfilePhoto({ url: null, source: 'deleted' });
-          }
+          setProfilePhoto({ url: null, source: 'deleted' });
         }
       } finally {
         setIsLoading(false);
@@ -476,23 +479,25 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setAdminAuthNotice(null);
       const session = await verifyOwnerOnServer(password, normalized);
       activateVerifiedSession(session);
+      void refreshPortfolio(true);
       showToast('Owner session verified for 15 minutes. Welcome to Admin Dashboard.');
       navigateTo('admin-dashboard');
     },
-    [activateVerifiedSession, navigateTo, showToast],
+    [activateVerifiedSession, navigateTo, refreshPortfolio, showToast],
   );
 
   const claimOwnerPassword = useCallback(
-    async (email: string, password: string) => {
+    async (email: string, password: string, setupToken?: string) => {
       const normalized = email.trim().toLowerCase();
       if (normalized !== OWNER_EMAIL) {
         throw new Error('Unauthorized email address. This admin portal is restricted to the portfolio owner.');
       }
 
       setAdminAuthNotice(null);
-      const session = await claimInitialOwnerPasswordOnServer(password, normalized);
+      const session = await claimInitialOwnerPasswordOnServer(password, normalized, setupToken);
       activateVerifiedSession(session);
       await refreshAuthStatus();
+      void refreshPortfolio(true);
       setVerificationModalOpen(false);
       showToast('Owner password configured. Editing unlocked for 15 minutes.');
 
@@ -504,7 +509,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         navigateTo('admin-dashboard');
       }
     },
-    [activateVerifiedSession, activeRoute, navigateTo, refreshAuthStatus, showToast],
+    [activateVerifiedSession, activeRoute, navigateTo, refreshAuthStatus, refreshPortfolio, showToast],
   );
 
   const verifyOwnerPasscode = useCallback(
@@ -515,6 +520,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       const session = await verifyOwnerOnServer(password, OWNER_EMAIL);
       activateVerifiedSession(session);
+      void refreshPortfolio(true);
       setVerificationModalOpen(false);
       showToast('Owner verified. Editing unlocked for 15 minutes.');
 
@@ -524,7 +530,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         pendingAction();
       }
     },
-    [activateVerifiedSession, showToast],
+    [activateVerifiedSession, refreshPortfolio, showToast],
   );
 
   const changeOwnerPassword = useCallback(
@@ -584,11 +590,12 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setOwnerEmail(null);
     setMessages([]);
     setAdminAuthNotice(null);
+    void refreshPortfolio(false);
     showToast('Owner editing session locked and signed out.');
     if (activeRoute === 'admin-dashboard') {
       navigateTo('admin-login');
     }
-  }, [activeRoute, navigateTo, showToast]);
+  }, [activeRoute, navigateTo, refreshPortfolio, showToast]);
 
   const lockEditSession = useCallback(async () => {
     await signOutAdmin();
@@ -627,20 +634,34 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     async (next: PortfolioProfile) => {
       assertOwner();
       await savePortfolioProfile(next);
-      if (next.avatarUrl !== profile.avatarUrl) {
-        await deletePrivateResumePhoto().catch(() => undefined);
-        clearProfilePhotoObjectUrl();
-        setProfilePhoto(
-          next.avatarUrl
-            ? { url: next.avatarUrl, source: 'cloud' }
-            : { url: null, source: 'deleted' },
-        );
+      const nextAvatar = next.avatarUrl.trim();
+      const prevAvatar = profile.avatarUrl.trim();
+      if (nextAvatar !== prevAvatar) {
+        if (nextAvatar && !nextAvatar.startsWith('/api/documents/')) {
+          await markPrivateResumePhotoDeleted().catch(() => undefined);
+          clearProfilePhotoObjectUrl();
+          setProfilePhoto({ url: nextAvatar, source: 'cloud' });
+        } else if (
+          !nextAvatar &&
+          (profilePhoto.source === 'default' || (!profilePhoto.fileName && profilePhoto.url === prevAvatar))
+        ) {
+          clearProfilePhotoObjectUrl();
+          setProfilePhoto({ url: null, source: 'deleted' });
+        }
       }
       setProfile(next);
       setHasRemoteProfile(true);
       showToast('Profile details saved.');
     },
-    [assertOwner, clearProfilePhotoObjectUrl, profile.avatarUrl, showToast],
+    [
+      assertOwner,
+      clearProfilePhotoObjectUrl,
+      profile.avatarUrl,
+      profilePhoto.fileName,
+      profilePhoto.source,
+      profilePhoto.url,
+      showToast,
+    ],
   );
 
   const uploadProfilePhoto = useCallback(
@@ -793,7 +814,6 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const updateResume = useCallback(
     async (nextResume: ResumeDocument) => {
       assertOwner();
-      await saveResumeDocument(nextResume);
       setResume(nextResume);
       showToast(nextResume.fileName ? 'Resume updated.' : 'Resume cleared.');
     },
@@ -804,8 +824,12 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     async (isPublic: boolean) => {
       assertOwner();
       await setResumeVisibility(isPublic);
-      setResumeIsPublic(true);
-      showToast('Resume is publicly visible to portfolio visitors.');
+      setResumeIsPublic(isPublic);
+      showToast(
+        isPublic
+          ? 'Resume is publicly visible to portfolio visitors.'
+          : 'Resume set to private (owner-only).',
+      );
     },
     [assertOwner, showToast],
   );
@@ -867,6 +891,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         profilePhoto,
         profilePhotoLoading,
         skills,
+        technicalSkills,
         codingProfiles,
         projects,
         education,

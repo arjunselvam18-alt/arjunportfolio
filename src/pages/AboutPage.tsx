@@ -45,7 +45,7 @@ export const AboutPage: React.FC = () => {
     profile,
     profilePhoto,
     education,
-    skills,
+    technicalSkills,
     projects,
     isEditVerified,
     requestOwnerAction,
@@ -65,9 +65,7 @@ export const AboutPage: React.FC = () => {
     setPhotoBroken(false);
   }, [profilePhoto.url]);
 
-  const technicalSkills = skills.filter((s) => s.category === 'technical');
-  const softSkills = skills.filter((s) => s.category === 'soft');
-  const totalSkillsCount = technicalSkills.length + softSkills.length;
+  const skillsCount = technicalSkills.length;
   const advancedSkills = technicalSkills.filter((s) => s.level === 'Advanced');
   const improvingSkills = technicalSkills.filter((s) => s.level !== 'Advanced');
   const graduationDisplay = deriveGraduationDisplay(education.duration);
@@ -105,9 +103,7 @@ export const AboutPage: React.FC = () => {
       setEditing(false);
     } catch (err) {
       const msg =
-        err instanceof Error
-          ? 'Unable to save About changes. Please confirm you are signed in as Owner.'
-          : 'Unable to save About changes.';
+        err instanceof Error && err.message ? err.message : 'Unable to save About changes.';
       setFormError(msg);
       showToast(msg);
     } finally {
@@ -183,7 +179,7 @@ export const AboutPage: React.FC = () => {
               </div>
               <div className="min-w-0">
                 <p className="font-display text-lg font-bold text-[#2C1E16] font-mono tabular-nums leading-tight">
-                  {totalSkillsCount}+
+                  {skillsCount}
                 </p>
                 <p className="text-xs text-[#726155] mt-0.5">Skills</p>
               </div>

@@ -150,9 +150,7 @@ export const LearningPage: React.FC = () => {
       setEditing(null);
     } catch (err) {
       const msg =
-        err instanceof Error
-          ? 'Unable to save learning topic. Please confirm you are signed in as Owner.'
-          : 'Unable to save learning topic.';
+        err instanceof Error && err.message ? err.message : 'Unable to save learning topic.';
       setFormError(msg);
       showToast(msg);
     } finally {
@@ -168,9 +166,7 @@ export const LearningPage: React.FC = () => {
       setDeleteTarget(null);
     } catch (err) {
       showToast(
-        err instanceof Error
-          ? 'Unable to delete learning topic. Please confirm Owner Sign-In is active.'
-          : 'Unable to delete learning topic.',
+        err instanceof Error && err.message ? err.message : 'Unable to delete learning topic.',
       );
     } finally {
       setDeleting(false);

@@ -1,6 +1,8 @@
 import {
+  getDocumentFetchUrl,
+  getOptionalOwnerAuthHeaders,
   getOwnerAuthHeaders,
-  getPublicDocumentUrl,
+  getOwnerSessionToken,
   uploadBinaryDocument,
 } from '../lib/ownerAuth';
 
@@ -14,6 +16,8 @@ export interface PrivateMarksheetRecord {
   uploadedAt: string;
   blob: Blob;
   storagePath?: string;
+  blobUrl?: string;
+  isPublic?: boolean;
 }
 
 export type MarksheetMetadata = Omit<PrivateMarksheetRecord, 'blob'>;
@@ -29,9 +33,11 @@ export const ACCEPTED_MARKSHEET_INPUT =
 interface ServerMarksheetMeta {
   slotId: string;
   filePath: string;
+  blobUrl?: string;
   fileName: string;
   mimeType: string;
   sizeBytes: number;
+  isPublic?: boolean;
   updatedAt: string;
 }
 
@@ -128,24 +134,13 @@ async function listLocalMarksheets(): Promise<Record<string, MarksheetMetadata>>
           sizeBytes: rec.sizeBytes,
           uploadedAt: rec.uploadedAt,
           storagePath: rec.storagePath,
+          isPublic: false,
         };
       }
       resolve(map);
     };
 
     req.onerror = () => reject(req.error ?? new Error('Failed to load stored marksheets.'));
-    tx.oncomplete = () => db.close();
-  });
-}
-
-async function saveLocalMarksheetRecord(record: PrivateMarksheetRecord): Promise<void> {
-  const db = await openMarksheetDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const store = tx.objectStore(STORE_NAME);
-    const req = store.put(record);
-    req.onsuccess = () => resolve();
-    req.onerror = () => reject(req.error ?? new Error('Unable to save marksheet locally.'));
     tx.oncomplete = () => db.close();
   });
 }
@@ -175,7 +170,10 @@ export async function listAllLocalMarksheetsWithBlobs(): Promise<PrivateMarkshee
 }
 
 async function fetchServerMarksheetsMap(): Promise<Record<string, ServerMarksheetMeta>> {
-  const resp = await fetch('/api/portfolio', { cache: 'no-store' });
+  const resp = await fetch('/api/portfolio', {
+    cache: 'no-store',
+    headers: getOptionalOwnerAuthHeaders(),
+  });
   if (!resp.ok) return {};
   const data = (await resp.json()) as { marksheets?: Record<string, ServerMarksheetMeta> };
   return data.marksheets || {};
@@ -183,6 +181,12 @@ async function fetchServerMarksheetsMap(): Promise<Record<string, ServerMarkshee
 
 export async function listPrivateMarksheets(): Promise<Record<string, MarksheetMetadata>> {
   const map: Record<string, MarksheetMetadata> = {};
+  const hasOwnerSession = Boolean(getOwnerSessionToken());
+
+  // Marksheets are strictly private: unauthenticated visitors receive no marksheet metadata
+  if (!hasOwnerSession) {
+    return map;
+  }
 
   try {
     const remoteMap = await fetchServerMarksheetsMap();
@@ -194,13 +198,14 @@ export async function listPrivateMarksheets(): Promise<Record<string, MarksheetM
         sizeBytes: Number(item.sizeBytes) || 0,
         uploadedAt: item.updatedAt,
         storagePath: item.filePath,
+        isPublic: false,
       };
     }
   } catch {
-    // Fall back to local IndexedDB below
+    // Fall back to owner-scoped local IndexedDB below
   }
 
-  // Preserve any previously uploaded local IndexedDB marksheets not yet synced to server
+  // Preserve any existing local IndexedDB marksheets not yet migrated to server
   const localMap = await listLocalMarksheets().catch(() => ({} as Record<string, MarksheetMetadata>));
   for (const [slotId, meta] of Object.entries(localMap)) {
     if (!map[slotId]) {
@@ -211,7 +216,11 @@ export async function listPrivateMarksheets(): Promise<Record<string, MarksheetM
   return map;
 }
 
-export async function savePrivateMarksheet(id: string, file: File): Promise<MarksheetMetadata> {
+export async function savePrivateMarksheet(
+  id: string,
+  file: File,
+  _isPublic = false,
+): Promise<MarksheetMetadata> {
   const validation = validateMarksheetFile(file);
   if (!validation.valid) {
     throw new Error(validation.error);
@@ -219,11 +228,14 @@ export async function savePrivateMarksheet(id: string, file: File): Promise<Mark
 
   const authHeaders = getOwnerAuthHeaders();
   const blob = file.slice(0, file.size, validation.mimeType);
+  // Marksheets are strictly private and always uploaded to the private Blob store
   const uploaded = await uploadBinaryDocument(
     'marksheets',
     blob,
     file.name,
     validation.mimeType,
+    undefined,
+    { isPublic: false },
   );
 
   const metaResp = await fetch(`/api/documents/marksheets/${encodeURIComponent(id)}`, {
@@ -234,9 +246,11 @@ export async function savePrivateMarksheet(id: string, file: File): Promise<Mark
     },
     body: JSON.stringify({
       filePath: uploaded.filePath,
+      ...(uploaded.blobUrl ? { blobUrl: uploaded.blobUrl } : {}),
       fileName: file.name,
       mimeType: validation.mimeType,
       sizeBytes: file.size,
+      isPublic: false,
     }),
   });
 
@@ -245,39 +259,52 @@ export async function savePrivateMarksheet(id: string, file: File): Promise<Mark
     throw new Error(errBody.error || 'Failed to save marksheet record.');
   }
 
-  const record: PrivateMarksheetRecord = {
+  return {
     id,
     fileName: file.name,
     mimeType: validation.mimeType,
     sizeBytes: file.size,
     uploadedAt: uploaded.updatedAt,
-    blob,
     storagePath: uploaded.filePath,
+    isPublic: false,
   };
+}
 
-  await saveLocalMarksheetRecord(record).catch(() => undefined);
-
-  return {
-    id: record.id,
-    fileName: record.fileName,
-    mimeType: record.mimeType,
-    sizeBytes: record.sizeBytes,
-    uploadedAt: record.uploadedAt,
-    storagePath: uploaded.filePath,
-  };
+export async function setMarksheetVisibility(id: string, isPublic: boolean): Promise<void> {
+  const authHeaders = getOwnerAuthHeaders();
+  const resp = await fetch(`/api/documents/marksheets/${encodeURIComponent(id)}/visibility`, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify({ isPublic }),
+  });
+  if (!resp.ok) {
+    const errBody = (await resp.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errBody.error || 'Failed to update marksheet visibility.');
+  }
 }
 
 export async function getPrivateMarksheetRecord(
   id: string,
 ): Promise<PrivateMarksheetRecord | null> {
+  if (!getOwnerSessionToken()) {
+    return null;
+  }
+
   try {
     const remoteMap = await fetchServerMarksheetsMap();
     const remote = remoteMap[id];
     if (remote?.filePath) {
       const mimeType = (remote.mimeType as AllowedMarksheetMime) || 'application/pdf';
-      const url = getPublicDocumentUrl(remote.filePath);
+      // Always route private marksheets through authenticated API proxy
+      const url = getDocumentFetchUrl(remote.filePath, null, false);
       if (url) {
-        const resp = await fetch(url, { cache: 'no-store' });
+        const resp = await fetch(url, {
+          cache: 'no-store',
+          headers: getOptionalOwnerAuthHeaders(),
+        });
         if (resp.ok) {
           const fetchedBlob = await resp.blob();
           const typedBlob = fetchedBlob.type
@@ -291,12 +318,13 @@ export async function getPrivateMarksheetRecord(
             uploadedAt: remote.updatedAt,
             blob: typedBlob,
             storagePath: remote.filePath,
+            isPublic: false,
           };
         }
       }
     }
   } catch {
-    // Fall back to IndexedDB
+    // Fall back to existing IndexedDB record for authenticated owner migration/viewing
   }
 
   return getLocalMarksheetRecord(id);

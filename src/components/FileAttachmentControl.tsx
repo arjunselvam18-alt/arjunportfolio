@@ -8,6 +8,7 @@ interface FileAttachmentControlProps {
   fileUrl: string;
   fileName: string;
   onChange: (nextUrl: string, nextName: string) => void;
+  onUploadFile?: (file: File) => Promise<{ url: string; fileName: string }>;
   urlLabel?: string;
   placeholder?: string;
 }
@@ -18,6 +19,7 @@ export const FileAttachmentControl: React.FC<FileAttachmentControlProps> = ({
   fileUrl,
   fileName,
   onChange,
+  onUploadFile,
   urlLabel = 'File URL (https://...)',
   placeholder = 'https://...',
 }) => {
@@ -31,12 +33,14 @@ export const FileAttachmentControl: React.FC<FileAttachmentControlProps> = ({
     setUploadError(null);
     try {
       const targetFolder = folder === 'profile' ? 'profile-photo' : folder;
-      const res = await uploadPortfolioFile(targetFolder, file);
+      const res = onUploadFile
+        ? await onUploadFile(file)
+        : await uploadPortfolioFile(targetFolder, file);
       onChange(res.url, res.fileName);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Upload failed.';
       setUploadError(
-        `Storage upload unavailable (${msg}). You can paste a hosted PDF/Image URL below instead.`,
+        `Upload failed (${msg}). You can also paste a hosted PDF/Image URL below instead.`,
       );
     } finally {
       setUploading(false);
@@ -75,7 +79,8 @@ export const FileAttachmentControl: React.FC<FileAttachmentControlProps> = ({
           <span>{urlLabel}</span>
         </label>
         <input
-          type="url"
+          type="text"
+          inputMode="url"
           value={fileUrl}
           onChange={(e) => onChange(e.target.value, fileName || 'Linked Document')}
           placeholder={placeholder}

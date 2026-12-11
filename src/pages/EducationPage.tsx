@@ -220,7 +220,7 @@ export const EducationPage: React.FC = () => {
   const [editingSem, setEditingSem] = useState<SemesterRecord | null>(null);
   const [savingAdmin, setSavingAdmin] = useState(false);
 
-  // Normalize any legacy placeholder strings from cached Firestore docs
+  // Normalize any legacy placeholder strings from cached portfolio docs
   const collegeName =
     !education.collegeName ||
     education.collegeName === "St. Joseph's College of Engineering, Chennai"
@@ -284,7 +284,7 @@ export const EducationPage: React.FC = () => {
     return () => {
       active = false;
     };
-  }, []);
+  }, [isEditVerified]);
 
   // Revoke ephemeral object URLs when viewer closes or unmounts
   useEffect(() => {
@@ -475,9 +475,7 @@ export const EducationPage: React.FC = () => {
       setEditingCollege(false);
     } catch (err) {
       showToast(
-        err instanceof Error
-          ? 'Unable to save education details. Please confirm Owner Sign-In is active.'
-          : 'Unable to save education details.',
+        err instanceof Error && err.message ? err.message : 'Unable to save education details.',
       );
     } finally {
       setSavingAdmin(false);
@@ -491,6 +489,10 @@ export const EducationPage: React.FC = () => {
     try {
       await updateSemester(editingSem);
       setEditingSem(null);
+    } catch (err) {
+      showToast(
+        err instanceof Error && err.message ? err.message : 'Unable to save semester SGPA.',
+      );
     } finally {
       setSavingAdmin(false);
     }
@@ -626,7 +628,7 @@ export const EducationPage: React.FC = () => {
           <div className="flex items-center gap-3 text-xs text-[#726155] font-mono tabular-nums">
             <span className="inline-flex items-center gap-1.5 text-[#8F6D36]">
               <Lock className="w-3.5 h-3.5" />
-              Public Documents · Verified Edit Only
+              Private Documents · Owner Access Only
             </span>
             <span aria-hidden="true">·</span>
             <span>

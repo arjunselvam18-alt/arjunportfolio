@@ -415,6 +415,7 @@ export const SkillsPage: React.FC = () => {
   const {
     profile,
     skills,
+    technicalSkills,
     codingProfiles,
     isEditVerified,
     requestOwnerAction,
@@ -432,7 +433,6 @@ export const SkillsPage: React.FC = () => {
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const technicalSkills = skills.filter((s) => s.category === 'technical');
   const advancedTechnical = technicalSkills.filter((s) => s.level === 'Advanced');
   const inProgressTechnical = technicalSkills.filter((s) => s.level !== 'Advanced');
   const softSkills = skills.filter((s) => s.category === 'soft');
@@ -494,10 +494,7 @@ export const SkillsPage: React.FC = () => {
       });
       setEditingSkill(null);
     } catch (err) {
-      const msg =
-        err instanceof Error
-          ? 'Unable to save skill. Please confirm you are signed in as Owner.'
-          : 'Unable to save skill.';
+      const msg = err instanceof Error && err.message ? err.message : 'Unable to save skill.';
       setFormError(msg);
       showToast(msg);
     } finally {
@@ -512,10 +509,7 @@ export const SkillsPage: React.FC = () => {
       await removeSkill(deleteTarget.id);
       setDeleteTarget(null);
     } catch (err) {
-      const msg =
-        err instanceof Error
-          ? 'Unable to delete skill. Please confirm you are signed in as Owner.'
-          : 'Unable to delete skill.';
+      const msg = err instanceof Error && err.message ? err.message : 'Unable to delete skill.';
       showToast(msg);
     } finally {
       setDeleting(false);
@@ -527,9 +521,7 @@ export const SkillsPage: React.FC = () => {
       await upsertSkill({ ...skill, level: nextLevel });
     } catch (err) {
       showToast(
-        err instanceof Error
-          ? 'Unable to update skill level. Please confirm Owner Sign-In is active.'
-          : 'Unable to update skill level.',
+        err instanceof Error && err.message ? err.message : 'Unable to update skill level.',
       );
     }
   };
@@ -550,9 +542,7 @@ export const SkillsPage: React.FC = () => {
       setEditingCp(null);
     } catch (err) {
       const msg =
-        err instanceof Error
-          ? 'Unable to update coding profile. Please confirm Owner Sign-In is active.'
-          : 'Unable to update coding profile.';
+        err instanceof Error && err.message ? err.message : 'Unable to update coding profile.';
       setFormError(msg);
       showToast(msg);
     } finally {

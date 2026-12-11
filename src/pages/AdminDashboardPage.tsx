@@ -123,6 +123,7 @@ export const AdminDashboardPage: React.FC = () => {
     removeProject,
     updateEducation,
     updateSemester,
+    resumeIsPublic,
     refreshResumeStatus,
     loadAdminMessages,
     removeAdminMessage,
@@ -423,7 +424,8 @@ export const AdminDashboardPage: React.FC = () => {
     if (!file) return;
     setUploadingResume(true);
     try {
-      const saved = await savePrivateResume(file);
+      const targetIsPublic = resumeMeta?.isPublic ?? resumeIsPublic;
+      const saved = await savePrivateResume(file, undefined, targetIsPublic);
       setResumeMeta({
         id: saved.id,
         fileName: saved.fileName,
@@ -1378,7 +1380,7 @@ export const AdminDashboardPage: React.FC = () => {
                   Academic Marksheets
                 </h2>
               </div>
-              <span className="text-xs text-[#726155]">Publicly viewable · Owner editable</span>
+              <span className="text-xs text-[#726155]">Private Storage · Owner Access Only</span>
             </div>
 
             <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-4">

@@ -1,6 +1,8 @@
 import {
+  getDocumentFetchUrl,
+  getOptionalOwnerAuthHeaders,
   getOwnerAuthHeaders,
-  getPublicDocumentUrl,
+  getOwnerSessionToken,
   uploadBinaryDocument,
 } from '../lib/ownerAuth';
 
@@ -33,6 +35,7 @@ export interface PrivateCertificateRecord {
   sizeBytes: number;
   isPublic?: boolean;
   storagePath?: string;
+  blobUrl?: string;
   createdAt: string;
   updatedAt: string;
   blob: Blob;
@@ -67,6 +70,7 @@ export interface PrivateAchievementRecord {
   sizeBytes?: number;
   isPublic?: boolean;
   storagePath?: string;
+  blobUrl?: string;
   createdAt: string;
   updatedAt: string;
   blob?: Blob;
@@ -102,6 +106,7 @@ export interface PrivateWorkshopRecord {
   sizeBytes?: number;
   isPublic?: boolean;
   storagePath?: string;
+  blobUrl?: string;
   createdAt: string;
   updatedAt: string;
   blob?: Blob;
@@ -147,12 +152,14 @@ interface ServerCredentialRow {
   title: string;
   organization: string;
   dateLabel: string;
+  category?: string;
   entryType?: string;
   result: string;
   description: string;
   skills: string[];
   credentialId: string;
   credentialUrl: string;
+  blobUrl?: string;
   filePath?: string;
   fileName?: string;
   mimeType?: string;
@@ -193,16 +200,27 @@ function openCertDb(): Promise<IDBDatabase> {
   });
 }
 
-async function fetchPublicDocBlob(filePath: string, mimeType: AllowedCertMime): Promise<Blob | null> {
-  const url = getPublicDocumentUrl(filePath);
+async function fetchDocBlob(
+  filePath: string,
+  mimeType: AllowedCertMime,
+  blobUrl: string | undefined,
+  isPublic: boolean,
+): Promise<Blob | null> {
+  const url = getDocumentFetchUrl(filePath, blobUrl, isPublic);
   if (!url) return null;
-  const resp = await fetch(url, { cache: 'no-store' }).catch(() => null);
+  const fetchInit: RequestInit =
+    url.startsWith('https://') || url.startsWith('http://')
+      ? { cache: 'no-store' }
+      : { cache: 'no-store', headers: getOptionalOwnerAuthHeaders() };
+  const resp = await fetch(url, fetchInit).catch(() => null);
   if (!resp || !resp.ok) return null;
   const rawBlob = await resp.blob();
   return rawBlob.type ? rawBlob : rawBlob.slice(0, rawBlob.size, mimeType);
 }
 
 async function fetchServerPortfolioSnapshot(): Promise<{
+  ok: boolean;
+  hasRemoteData?: boolean;
   credentials?: {
     certificates?: ServerCredentialRow[];
     achievements?: ServerCredentialRow[];
@@ -210,9 +228,13 @@ async function fetchServerPortfolioSnapshot(): Promise<{
   };
   highlights?: { problemsSolved: string; updatedAt: string } | null;
 }> {
-  const resp = await fetch('/api/portfolio', { cache: 'no-store' });
-  if (!resp.ok) return {};
-  return (await resp.json()) as {
+  const resp = await fetch('/api/portfolio', {
+    cache: 'no-store',
+    headers: getOptionalOwnerAuthHeaders(),
+  });
+  if (!resp.ok) return { ok: false };
+  const data = (await resp.json()) as {
+    hasRemoteData?: boolean;
     credentials?: {
       certificates?: ServerCredentialRow[];
       achievements?: ServerCredentialRow[];
@@ -220,6 +242,7 @@ async function fetchServerPortfolioSnapshot(): Promise<{
     };
     highlights?: { problemsSolved: string; updatedAt: string } | null;
   };
+  return { ok: true, ...data };
 }
 
 export function validateCertificateFile(
@@ -374,15 +397,21 @@ export async function listPrivateCertificates(_isOwner = true): Promise<{
 }> {
   const imageBlobs: Record<string, Blob> = {};
   const items: CertificateMeta[] = [];
+  const hasOwner = Boolean(getOwnerSessionToken());
+  let serverSucceeded = false;
 
   try {
     const snapshot = await fetchServerPortfolioSnapshot();
+    serverSucceeded = snapshot.ok;
     const remoteRows = snapshot.credentials?.certificates || [];
     await Promise.all(
       remoteRows.map(async (row) => {
         const mimeType = (row.mimeType as AllowedCertMime) || 'application/pdf';
+        const isPublic = Boolean(row.isPublic);
         if (row.filePath && mimeType !== 'application/pdf') {
-          const blob = await fetchPublicDocBlob(row.filePath, mimeType).catch(() => null);
+          const blob = await fetchDocBlob(row.filePath, mimeType, row.blobUrl, isPublic).catch(
+            () => null,
+          );
           if (blob) {
             imageBlobs[row.id] = blob;
           }
@@ -392,49 +421,57 @@ export async function listPrivateCertificates(_isOwner = true): Promise<{
           title: row.title,
           organization: row.organization,
           issueDate: row.dateLabel,
+          category: row.category as CertificateCategoryName | undefined,
           skills: Array.isArray(row.skills) ? row.skills : [],
           credentialId: row.credentialId || '',
           credentialUrl: row.credentialUrl || '',
           fileName: row.fileName || 'certificate.pdf',
           mimeType,
           sizeBytes: Number(row.sizeBytes) || 0,
-          isPublic: true,
+          isPublic,
           storagePath: row.filePath,
+          ...(isPublic && row.blobUrl ? { blobUrl: row.blobUrl } : {}),
           createdAt: row.createdAt,
           updatedAt: row.updatedAt,
         });
       }),
     );
   } catch {
-    // Fall back to local IndexedDB below
+    // Fall back to local IndexedDB below if permitted
   }
 
-  const localRecords = await listLocalStoreRecords<PrivateCertificateRecord>(CERT_STORE).catch(
-    () => [],
-  );
-  const existingIds = new Set(items.map((i) => i.id));
-  for (const rec of localRecords) {
-    if (!existingIds.has(rec.id)) {
-      if (rec.mimeType !== 'application/pdf' && rec.blob) {
-        imageBlobs[rec.id] = rec.blob;
+  // Never expose local browser IndexedDB records when an unauthenticated visitor hits the server
+  if (hasOwner || !serverSucceeded) {
+    const localRecords = await listLocalStoreRecords<PrivateCertificateRecord>(CERT_STORE).catch(
+      () => [],
+    );
+    const existingIds = new Set(items.map((i) => i.id));
+    for (const rec of localRecords) {
+      const localPublic = rec.isPublic ?? true;
+      if (!hasOwner && !localPublic) continue;
+      if (!existingIds.has(rec.id)) {
+        if (rec.mimeType !== 'application/pdf' && rec.blob) {
+          imageBlobs[rec.id] = rec.blob;
+        }
+        items.push({
+          id: rec.id,
+          title: rec.title,
+          organization: rec.organization,
+          issueDate: rec.issueDate,
+          category: rec.category,
+          skills: rec.skills,
+          credentialId: rec.credentialId,
+          credentialUrl: rec.credentialUrl,
+          fileName: rec.fileName,
+          mimeType: rec.mimeType,
+          sizeBytes: rec.sizeBytes,
+          isPublic: localPublic,
+          storagePath: rec.storagePath,
+          blobUrl: rec.blobUrl,
+          createdAt: rec.createdAt,
+          updatedAt: rec.updatedAt,
+        });
       }
-      items.push({
-        id: rec.id,
-        title: rec.title,
-        organization: rec.organization,
-        issueDate: rec.issueDate,
-        category: rec.category,
-        skills: rec.skills,
-        credentialId: rec.credentialId,
-        credentialUrl: rec.credentialUrl,
-        fileName: rec.fileName,
-        mimeType: rec.mimeType,
-        sizeBytes: rec.sizeBytes,
-        isPublic: true,
-        storagePath: rec.storagePath,
-        createdAt: rec.createdAt,
-        updatedAt: rec.updatedAt,
-      });
     }
   }
 
@@ -446,26 +483,35 @@ export async function getPrivateCertificateRecord(
   id: string,
   _isOwner = true,
 ): Promise<PrivateCertificateRecord | null> {
+  const hasOwner = Boolean(getOwnerSessionToken());
+  let serverSucceeded = false;
+
   try {
     const snapshot = await fetchServerPortfolioSnapshot();
+    serverSucceeded = snapshot.ok;
     const row = (snapshot.credentials?.certificates || []).find((c) => c.id === id);
     if (row) {
       const mimeType = (row.mimeType as AllowedCertMime) || 'application/pdf';
-      const blob = row.filePath ? await fetchPublicDocBlob(row.filePath, mimeType) : null;
+      const isPublic = Boolean(row.isPublic);
+      const blob = row.filePath
+        ? await fetchDocBlob(row.filePath, mimeType, row.blobUrl, isPublic)
+        : null;
       if (blob) {
         return {
           id: row.id,
           title: row.title,
           organization: row.organization,
           issueDate: row.dateLabel,
+          category: row.category as CertificateCategoryName | undefined,
           skills: Array.isArray(row.skills) ? row.skills : [],
           credentialId: row.credentialId || '',
           credentialUrl: row.credentialUrl || '',
           fileName: row.fileName || 'certificate.pdf',
           mimeType,
           sizeBytes: Number(row.sizeBytes) || blob.size,
-          isPublic: true,
+          isPublic,
           storagePath: row.filePath,
+          ...(isPublic && row.blobUrl ? { blobUrl: row.blobUrl } : {}),
           createdAt: row.createdAt,
           updatedAt: row.updatedAt,
           blob,
@@ -473,10 +519,16 @@ export async function getPrivateCertificateRecord(
       }
     }
   } catch {
-    // Fall back to local IndexedDB
+    // Fall back to local IndexedDB below if permitted
   }
 
-  return getLocalStoreRecord<PrivateCertificateRecord>(CERT_STORE, id);
+  if (serverSucceeded && !hasOwner) {
+    return null;
+  }
+  const local = await getLocalStoreRecord<PrivateCertificateRecord>(CERT_STORE, id).catch(() => null);
+  if (!local) return null;
+  if (!hasOwner && local.isPublic === false) return null;
+  return local;
 }
 
 export async function savePrivateCertificate(
@@ -498,12 +550,20 @@ export async function savePrivateCertificate(
     throw new Error('Please upload a PDF, JPG, or PNG certificate file.');
   }
 
+  const isPublic =
+    payload.isPublic !== undefined
+      ? Boolean(payload.isPublic)
+      : Boolean(existingRemoteRow?.isPublic ?? true);
+
   let fileName = existingRemoteRow?.fileName ?? existingLocal?.fileName ?? '';
   let mimeType: AllowedCertMime =
     (existingRemoteRow?.mimeType as AllowedCertMime) ?? existingLocal?.mimeType ?? 'application/pdf';
   let sizeBytes = Number(existingRemoteRow?.sizeBytes ?? existingLocal?.sizeBytes ?? 0);
   let blob = existingLocal?.blob;
   let storagePath = existingRemoteRow?.filePath ?? existingLocal?.storagePath;
+  let blobUrl = existingRemoteRow?.filePath
+    ? existingRemoteRow.blobUrl
+    : existingLocal?.blobUrl;
 
   if (payload.file) {
     const validation = validateCertificateFile(payload.file);
@@ -521,8 +581,10 @@ export async function savePrivateCertificate(
       fileName,
       mimeType,
       (pct) => onProgress?.(Math.max(50, pct)),
+      { isPublic },
     );
     storagePath = uploaded.filePath;
+    blobUrl = uploaded.blobUrl;
   } else if (!existingRemoteRow?.filePath && blob) {
     const uploaded = await uploadBinaryDocument(
       'certificates',
@@ -530,8 +592,10 @@ export async function savePrivateCertificate(
       fileName || 'certificate.pdf',
       mimeType,
       onProgress,
+      { isPublic },
     );
     storagePath = uploaded.filePath;
+    blobUrl = uploaded.blobUrl;
   }
 
   const now = new Date().toISOString();
@@ -548,13 +612,16 @@ export async function savePrivateCertificate(
       title: payload.title.trim(),
       organization: payload.organization.trim(),
       dateLabel: payload.issueDate.trim(),
+      ...(payload.category ? { category: payload.category } : {}),
       skills: payload.skills,
       credentialId: payload.credentialId.trim(),
       credentialUrl: payload.credentialUrl.trim(),
       filePath: storagePath,
+      ...(blobUrl ? { blobUrl } : {}),
       fileName,
       mimeType,
       sizeBytes,
+      isPublic,
       createdAt,
     }),
   });
@@ -564,7 +631,7 @@ export async function savePrivateCertificate(
     throw new Error(errBody.error || 'Failed to save certificate.');
   }
 
-  if (blob) {
+  if (blob && (isPublic || !blobUrl)) {
     const localRecord: PrivateCertificateRecord = {
       id,
       title: payload.title.trim(),
@@ -577,8 +644,9 @@ export async function savePrivateCertificate(
       fileName,
       mimeType,
       sizeBytes,
-      isPublic: true,
+      isPublic,
       storagePath,
+      blobUrl,
       createdAt,
       updatedAt: now,
       blob,
@@ -599,8 +667,9 @@ export async function savePrivateCertificate(
       fileName,
       mimeType,
       sizeBytes,
-      isPublic: true,
+      isPublic,
       storagePath,
+      ...(isPublic && blobUrl ? { blobUrl } : {}),
       createdAt,
       updatedAt: now,
     },
@@ -629,15 +698,21 @@ export async function listPrivateAchievements(_isOwner = true): Promise<{
 }> {
   const imageBlobs: Record<string, Blob> = {};
   const items: AchievementMeta[] = [];
+  const hasOwner = Boolean(getOwnerSessionToken());
+  let serverSucceeded = false;
 
   try {
     const snapshot = await fetchServerPortfolioSnapshot();
+    serverSucceeded = snapshot.ok;
     const remoteRows = snapshot.credentials?.achievements || [];
     await Promise.all(
       remoteRows.map(async (row) => {
         const mimeType = row.mimeType as AllowedCertMime | undefined;
+        const isPublic = Boolean(row.isPublic);
         if (row.filePath && mimeType && mimeType !== 'application/pdf') {
-          const blob = await fetchPublicDocBlob(row.filePath, mimeType).catch(() => null);
+          const blob = await fetchDocBlob(row.filePath, mimeType, row.blobUrl, isPublic).catch(
+            () => null,
+          );
           if (blob) {
             imageBlobs[row.id] = blob;
           }
@@ -653,42 +728,48 @@ export async function listPrivateAchievements(_isOwner = true): Promise<{
           mimeType,
           sizeBytes: row.sizeBytes ? Number(row.sizeBytes) : undefined,
           hasFile: Boolean(row.filePath && row.fileName),
-          isPublic: true,
+          isPublic,
           storagePath: row.filePath,
+          ...(isPublic && row.blobUrl ? { blobUrl: row.blobUrl } : {}),
           createdAt: row.createdAt,
           updatedAt: row.updatedAt,
         });
       }),
     );
   } catch {
-    // Fall back to local IndexedDB below
+    // Fall back to local IndexedDB below if permitted
   }
 
-  const localRecords = await listLocalStoreRecords<PrivateAchievementRecord>(ACHIEVEMENT_STORE).catch(
-    () => [],
-  );
-  const existingIds = new Set(items.map((i) => i.id));
-  for (const rec of localRecords) {
-    if (!existingIds.has(rec.id)) {
-      if (rec.blob && rec.mimeType && rec.mimeType !== 'application/pdf') {
-        imageBlobs[rec.id] = rec.blob;
+  if (hasOwner || !serverSucceeded) {
+    const localRecords = await listLocalStoreRecords<PrivateAchievementRecord>(ACHIEVEMENT_STORE).catch(
+      () => [],
+    );
+    const existingIds = new Set(items.map((i) => i.id));
+    for (const rec of localRecords) {
+      const localPublic = rec.isPublic ?? true;
+      if (!hasOwner && !localPublic) continue;
+      if (!existingIds.has(rec.id)) {
+        if (rec.blob && rec.mimeType && rec.mimeType !== 'application/pdf') {
+          imageBlobs[rec.id] = rec.blob;
+        }
+        items.push({
+          id: rec.id,
+          title: rec.title,
+          organization: rec.organization,
+          date: rec.date,
+          description: rec.description,
+          result: rec.result,
+          fileName: rec.fileName,
+          mimeType: rec.mimeType,
+          sizeBytes: rec.sizeBytes,
+          hasFile: Boolean(rec.blob && rec.fileName),
+          isPublic: localPublic,
+          storagePath: rec.storagePath,
+          blobUrl: rec.blobUrl,
+          createdAt: rec.createdAt,
+          updatedAt: rec.updatedAt,
+        });
       }
-      items.push({
-        id: rec.id,
-        title: rec.title,
-        organization: rec.organization,
-        date: rec.date,
-        description: rec.description,
-        result: rec.result,
-        fileName: rec.fileName,
-        mimeType: rec.mimeType,
-        sizeBytes: rec.sizeBytes,
-        hasFile: Boolean(rec.blob && rec.fileName),
-        isPublic: true,
-        storagePath: rec.storagePath,
-        createdAt: rec.createdAt,
-        updatedAt: rec.updatedAt,
-      });
     }
   }
 
@@ -700,12 +781,19 @@ export async function getPrivateAchievementRecord(
   id: string,
   _isOwner = true,
 ): Promise<PrivateAchievementRecord | null> {
+  const hasOwner = Boolean(getOwnerSessionToken());
+  let serverSucceeded = false;
+
   try {
     const snapshot = await fetchServerPortfolioSnapshot();
+    serverSucceeded = snapshot.ok;
     const row = (snapshot.credentials?.achievements || []).find((a) => a.id === id);
     if (row) {
       const mimeType = (row.mimeType as AllowedCertMime) || 'application/pdf';
-      const blob = row.filePath ? await fetchPublicDocBlob(row.filePath, mimeType) : undefined;
+      const isPublic = Boolean(row.isPublic);
+      const blob = row.filePath
+        ? await fetchDocBlob(row.filePath, mimeType, row.blobUrl, isPublic)
+        : undefined;
       return {
         id: row.id,
         title: row.title,
@@ -716,18 +804,27 @@ export async function getPrivateAchievementRecord(
         fileName: row.fileName,
         mimeType: row.mimeType ? mimeType : undefined,
         sizeBytes: row.sizeBytes ? Number(row.sizeBytes) : undefined,
-        isPublic: true,
+        isPublic,
         storagePath: row.filePath,
+        ...(isPublic && row.blobUrl ? { blobUrl: row.blobUrl } : {}),
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
         blob: blob ?? undefined,
       };
     }
   } catch {
-    // Fall back to local IndexedDB
+    // Fall back to local IndexedDB if permitted
   }
 
-  return getLocalStoreRecord<PrivateAchievementRecord>(ACHIEVEMENT_STORE, id);
+  if (serverSucceeded && !hasOwner) {
+    return null;
+  }
+  const local = await getLocalStoreRecord<PrivateAchievementRecord>(ACHIEVEMENT_STORE, id).catch(
+    () => null,
+  );
+  if (!local) return null;
+  if (!hasOwner && local.isPublic === false) return null;
+  return local;
 }
 
 export async function savePrivateAchievement(
@@ -745,6 +842,11 @@ export async function savePrivateAchievement(
     existingRemoteRow = snapshot?.credentials?.achievements?.find((a) => a.id === payload.id);
   }
 
+  const isPublic =
+    payload.isPublic !== undefined
+      ? Boolean(payload.isPublic)
+      : Boolean(existingRemoteRow?.isPublic ?? true);
+
   let fileName = payload.removeFile
     ? undefined
     : existingRemoteRow?.fileName ?? existingLocal?.fileName;
@@ -760,6 +862,11 @@ export async function savePrivateAchievement(
   let storagePath = payload.removeFile
     ? undefined
     : existingRemoteRow?.filePath ?? existingLocal?.storagePath;
+  let blobUrl = payload.removeFile
+    ? undefined
+    : existingRemoteRow?.filePath
+      ? existingRemoteRow.blobUrl
+      : existingLocal?.blobUrl;
 
   if (payload.file) {
     const validation = validateCertificateFile(payload.file);
@@ -777,8 +884,10 @@ export async function savePrivateAchievement(
       fileName,
       mimeType,
       (pct) => onProgress?.(Math.max(50, pct)),
+      { isPublic },
     );
     storagePath = uploaded.filePath;
+    blobUrl = uploaded.blobUrl;
   } else if (!payload.removeFile && !existingRemoteRow?.filePath && blob && mimeType && fileName) {
     const uploaded = await uploadBinaryDocument(
       'achievements',
@@ -786,8 +895,10 @@ export async function savePrivateAchievement(
       fileName,
       mimeType,
       onProgress,
+      { isPublic },
     );
     storagePath = uploaded.filePath;
+    blobUrl = uploaded.blobUrl;
   }
 
   const now = new Date().toISOString();
@@ -808,9 +919,11 @@ export async function savePrivateAchievement(
       description: payload.description.trim(),
       removeFile: Boolean(payload.removeFile),
       filePath: storagePath,
+      ...(blobUrl ? { blobUrl } : {}),
       fileName,
       mimeType,
       sizeBytes,
+      isPublic,
       createdAt,
     }),
   });
@@ -830,13 +943,16 @@ export async function savePrivateAchievement(
     fileName,
     mimeType,
     sizeBytes,
-    isPublic: true,
+    isPublic,
     storagePath,
+    blobUrl,
     createdAt,
     updatedAt: now,
     blob,
   };
-  await putLocalStoreRecord(ACHIEVEMENT_STORE, localRecord).catch(() => undefined);
+  if (isPublic || !blobUrl) {
+    await putLocalStoreRecord(ACHIEVEMENT_STORE, localRecord).catch(() => undefined);
+  }
 
   return {
     meta: {
@@ -850,8 +966,9 @@ export async function savePrivateAchievement(
       mimeType,
       sizeBytes,
       hasFile: Boolean((storagePath || blob) && fileName),
-      isPublic: true,
+      isPublic,
       storagePath,
+      ...(isPublic && blobUrl ? { blobUrl } : {}),
       createdAt,
       updatedAt: now,
     },
@@ -880,15 +997,21 @@ export async function listPrivateWorkshops(_isOwner = true): Promise<{
 }> {
   const imageBlobs: Record<string, Blob> = {};
   const items: WorkshopMeta[] = [];
+  const hasOwner = Boolean(getOwnerSessionToken());
+  let serverSucceeded = false;
 
   try {
     const snapshot = await fetchServerPortfolioSnapshot();
+    serverSucceeded = snapshot.ok;
     const remoteRows = snapshot.credentials?.workshops || [];
     await Promise.all(
       remoteRows.map(async (row) => {
         const mimeType = row.mimeType as AllowedCertMime | undefined;
+        const isPublic = Boolean(row.isPublic);
         if (row.filePath && mimeType && mimeType !== 'application/pdf') {
-          const blob = await fetchPublicDocBlob(row.filePath, mimeType).catch(() => null);
+          const blob = await fetchDocBlob(row.filePath, mimeType, row.blobUrl, isPublic).catch(
+            () => null,
+          );
           if (blob) {
             imageBlobs[row.id] = blob;
           }
@@ -905,43 +1028,49 @@ export async function listPrivateWorkshops(_isOwner = true): Promise<{
           mimeType,
           sizeBytes: row.sizeBytes ? Number(row.sizeBytes) : undefined,
           hasFile: Boolean(row.filePath && row.fileName),
-          isPublic: true,
+          isPublic,
           storagePath: row.filePath,
+          ...(isPublic && row.blobUrl ? { blobUrl: row.blobUrl } : {}),
           createdAt: row.createdAt,
           updatedAt: row.updatedAt,
         });
       }),
     );
   } catch {
-    // Fall back to local IndexedDB below
+    // Fall back to local IndexedDB below if permitted
   }
 
-  const localRecords = await listLocalStoreRecords<PrivateWorkshopRecord>(WORKSHOP_STORE).catch(
-    () => [],
-  );
-  const existingIds = new Set(items.map((i) => i.id));
-  for (const rec of localRecords) {
-    if (!existingIds.has(rec.id)) {
-      if (rec.blob && rec.mimeType && rec.mimeType !== 'application/pdf') {
-        imageBlobs[rec.id] = rec.blob;
+  if (hasOwner || !serverSucceeded) {
+    const localRecords = await listLocalStoreRecords<PrivateWorkshopRecord>(WORKSHOP_STORE).catch(
+      () => [],
+    );
+    const existingIds = new Set(items.map((i) => i.id));
+    for (const rec of localRecords) {
+      const localPublic = rec.isPublic ?? true;
+      if (!hasOwner && !localPublic) continue;
+      if (!existingIds.has(rec.id)) {
+        if (rec.blob && rec.mimeType && rec.mimeType !== 'application/pdf') {
+          imageBlobs[rec.id] = rec.blob;
+        }
+        items.push({
+          id: rec.id,
+          title: rec.title,
+          organization: rec.organization,
+          entryType: rec.entryType,
+          durationOrDate: rec.durationOrDate,
+          skills: rec.skills,
+          description: rec.description,
+          fileName: rec.fileName,
+          mimeType: rec.mimeType,
+          sizeBytes: rec.sizeBytes,
+          hasFile: Boolean(rec.blob && rec.fileName),
+          isPublic: localPublic,
+          storagePath: rec.storagePath,
+          blobUrl: rec.blobUrl,
+          createdAt: rec.createdAt,
+          updatedAt: rec.updatedAt,
+        });
       }
-      items.push({
-        id: rec.id,
-        title: rec.title,
-        organization: rec.organization,
-        entryType: rec.entryType,
-        durationOrDate: rec.durationOrDate,
-        skills: rec.skills,
-        description: rec.description,
-        fileName: rec.fileName,
-        mimeType: rec.mimeType,
-        sizeBytes: rec.sizeBytes,
-        hasFile: Boolean(rec.blob && rec.fileName),
-        isPublic: true,
-        storagePath: rec.storagePath,
-        createdAt: rec.createdAt,
-        updatedAt: rec.updatedAt,
-      });
     }
   }
 
@@ -953,12 +1082,19 @@ export async function getPrivateWorkshopRecord(
   id: string,
   _isOwner = true,
 ): Promise<PrivateWorkshopRecord | null> {
+  const hasOwner = Boolean(getOwnerSessionToken());
+  let serverSucceeded = false;
+
   try {
     const snapshot = await fetchServerPortfolioSnapshot();
+    serverSucceeded = snapshot.ok;
     const row = (snapshot.credentials?.workshops || []).find((w) => w.id === id);
     if (row) {
       const mimeType = (row.mimeType as AllowedCertMime) || 'application/pdf';
-      const blob = row.filePath ? await fetchPublicDocBlob(row.filePath, mimeType) : undefined;
+      const isPublic = Boolean(row.isPublic);
+      const blob = row.filePath
+        ? await fetchDocBlob(row.filePath, mimeType, row.blobUrl, isPublic)
+        : undefined;
       return {
         id: row.id,
         title: row.title,
@@ -970,18 +1106,27 @@ export async function getPrivateWorkshopRecord(
         fileName: row.fileName,
         mimeType: row.mimeType ? mimeType : undefined,
         sizeBytes: row.sizeBytes ? Number(row.sizeBytes) : undefined,
-        isPublic: true,
+        isPublic,
         storagePath: row.filePath,
+        ...(isPublic && row.blobUrl ? { blobUrl: row.blobUrl } : {}),
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
         blob: blob ?? undefined,
       };
     }
   } catch {
-    // Fall back to local IndexedDB
+    // Fall back to local IndexedDB if permitted
   }
 
-  return getLocalStoreRecord<PrivateWorkshopRecord>(WORKSHOP_STORE, id);
+  if (serverSucceeded && !hasOwner) {
+    return null;
+  }
+  const local = await getLocalStoreRecord<PrivateWorkshopRecord>(WORKSHOP_STORE, id).catch(
+    () => null,
+  );
+  if (!local) return null;
+  if (!hasOwner && local.isPublic === false) return null;
+  return local;
 }
 
 export async function savePrivateWorkshop(
@@ -999,6 +1144,11 @@ export async function savePrivateWorkshop(
     existingRemoteRow = snapshot?.credentials?.workshops?.find((w) => w.id === payload.id);
   }
 
+  const isPublic =
+    payload.isPublic !== undefined
+      ? Boolean(payload.isPublic)
+      : Boolean(existingRemoteRow?.isPublic ?? true);
+
   let fileName = payload.removeFile
     ? undefined
     : existingRemoteRow?.fileName ?? existingLocal?.fileName;
@@ -1014,6 +1164,11 @@ export async function savePrivateWorkshop(
   let storagePath = payload.removeFile
     ? undefined
     : existingRemoteRow?.filePath ?? existingLocal?.storagePath;
+  let blobUrl = payload.removeFile
+    ? undefined
+    : existingRemoteRow?.filePath
+      ? existingRemoteRow.blobUrl
+      : existingLocal?.blobUrl;
 
   if (payload.file) {
     const validation = validateCertificateFile(payload.file);
@@ -1031,8 +1186,10 @@ export async function savePrivateWorkshop(
       fileName,
       mimeType,
       (pct) => onProgress?.(Math.max(50, pct)),
+      { isPublic },
     );
     storagePath = uploaded.filePath;
+    blobUrl = uploaded.blobUrl;
   } else if (!payload.removeFile && !existingRemoteRow?.filePath && blob && mimeType && fileName) {
     const uploaded = await uploadBinaryDocument(
       'workshops',
@@ -1040,8 +1197,10 @@ export async function savePrivateWorkshop(
       fileName,
       mimeType,
       onProgress,
+      { isPublic },
     );
     storagePath = uploaded.filePath;
+    blobUrl = uploaded.blobUrl;
   }
 
   const now = new Date().toISOString();
@@ -1063,9 +1222,11 @@ export async function savePrivateWorkshop(
       description: payload.description.trim(),
       removeFile: Boolean(payload.removeFile),
       filePath: storagePath,
+      ...(blobUrl ? { blobUrl } : {}),
       fileName,
       mimeType,
       sizeBytes,
+      isPublic,
       createdAt,
     }),
   });
@@ -1086,13 +1247,16 @@ export async function savePrivateWorkshop(
     fileName,
     mimeType,
     sizeBytes,
-    isPublic: true,
+    isPublic,
     storagePath,
+    blobUrl,
     createdAt,
     updatedAt: now,
     blob,
   };
-  await putLocalStoreRecord(WORKSHOP_STORE, localRecord).catch(() => undefined);
+  if (isPublic || !blobUrl) {
+    await putLocalStoreRecord(WORKSHOP_STORE, localRecord).catch(() => undefined);
+  }
 
   return {
     meta: {
@@ -1107,8 +1271,9 @@ export async function savePrivateWorkshop(
       mimeType,
       sizeBytes,
       hasFile: Boolean((storagePath || blob) && fileName),
-      isPublic: true,
+      isPublic,
       storagePath,
+      ...(isPublic && blobUrl ? { blobUrl } : {}),
       createdAt,
       updatedAt: now,
     },
@@ -1140,6 +1305,9 @@ export async function getKeyHighlightsConfig(): Promise<KeyHighlightsConfig | nu
         problemsSolved: snapshot.highlights.problemsSolved || '',
         updatedAt: snapshot.highlights.updatedAt,
       };
+    }
+    if (snapshot.ok && snapshot.hasRemoteData) {
+      return null;
     }
   } catch {
     // Fall back to local IndexedDB

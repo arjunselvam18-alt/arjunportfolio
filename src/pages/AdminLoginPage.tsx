@@ -27,6 +27,7 @@ export const AdminLoginPage: React.FC = () => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [setupToken, setSetupToken] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
   const [busy, setBusy] = useState(false);
@@ -71,7 +72,7 @@ export const AdminLoginPage: React.FC = () => {
 
     setBusy(true);
     try {
-      await claimOwnerPassword(targetEmail, password);
+      await claimOwnerPassword(targetEmail, password, setupToken || undefined);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to save owner password.');
     } finally {
@@ -206,6 +207,27 @@ export const AdminLoginPage: React.FC = () => {
                   className="w-full rounded-xl border border-[#D6CABB] bg-[#FBF8F3] px-3.5 py-2.5 text-sm text-[#2C1E16] focus:outline-none focus:border-[#2C1E16]"
                 />
               </div>
+
+              {authStatus.claimTokenRequired && (
+                <div className="space-y-1.5">
+                  <label
+                    className="text-xs font-medium text-[#726155]"
+                    htmlFor="owner-claim-setup-token"
+                  >
+                    Setup Authorization Token
+                  </label>
+                  <input
+                    id="owner-claim-setup-token"
+                    type="password"
+                    required
+                    disabled={busy}
+                    value={setupToken}
+                    onChange={(e) => setSetupToken(e.target.value)}
+                    placeholder="Enter server CLAIM_SETUP_TOKEN"
+                    className="w-full rounded-xl border border-[#D6CABB] bg-[#FBF8F3] px-3.5 py-2.5 text-sm text-[#2C1E16] focus:outline-none focus:border-[#2C1E16]"
+                  />
+                </div>
+              )}
 
               <button
                 type="submit"

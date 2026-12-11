@@ -126,7 +126,7 @@ export const ContactPage: React.FC = () => {
           <div className="space-y-1.5">
             <h2 className="font-display text-xl font-bold text-[#2C1E16]">Send a Message</h2>
             <p className="text-xs text-[#726155] leading-relaxed">
-              Messages submitted here are saved directly to Arjun&apos;s Firestore portfolio inbox. Automated email/SMTP forwarding is not configured yet—for urgent requests, email{' '}
+              Messages submitted here are saved directly to Arjun&apos;s portfolio inbox. Automated email/SMTP forwarding is not configured yet—for urgent requests, email{' '}
               <a
                 href={`mailto:${profile.email}`}
                 className="text-[#2C1E16] font-medium underline underline-offset-2"

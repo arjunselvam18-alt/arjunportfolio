@@ -1,6 +1,8 @@
 import {
+  getDocumentFetchUrl,
+  getOptionalOwnerAuthHeaders,
   getOwnerAuthHeaders,
-  getPublicDocumentUrl,
+  getOwnerSessionToken,
   uploadBinaryDocument,
 } from '../lib/ownerAuth';
 
@@ -13,6 +15,7 @@ export interface PrivateResumeRecord {
   blob: Blob;
   isPublic?: boolean;
   storagePath?: string;
+  blobUrl?: string;
 }
 
 export type ResumeMetadata = Omit<PrivateResumeRecord, 'blob'>;
@@ -45,17 +48,21 @@ export const ACCEPTED_PHOTO_INPUT = '.jpg,.jpeg,.png,.webp,image/jpeg,image/png,
 
 interface ServerResumeMeta {
   filePath: string;
+  blobUrl?: string;
   fileName: string;
   mimeType: string;
   sizeBytes: number;
+  isPublic?: boolean;
   updatedAt: string;
 }
 
 interface ServerPhotoMeta {
   filePath: string | null;
+  blobUrl?: string | null;
   fileName: string;
   mimeType: string;
   sizeBytes: number;
+  isPublic?: boolean;
   deleted: boolean;
   updatedAt: string;
 }
@@ -187,6 +194,13 @@ function readFileAsBlob(
   });
 }
 
+function sameOriginFetchOptions(url: string): RequestInit {
+  if (url.startsWith('https://') || url.startsWith('http://')) {
+    return { cache: 'no-store' };
+  }
+  return { cache: 'no-store', headers: getOptionalOwnerAuthHeaders() };
+}
+
 // ---------- Resume PDF ----------
 
 export async function getLocalResumeRecord(): Promise<PrivateResumeRecord | null> {
@@ -223,14 +237,27 @@ async function putLocalResumeRecord(record: PrivateResumeRecord): Promise<Privat
 }
 
 export async function getPrivateResume(_isOwner = true): Promise<PrivateResumeRecord | null> {
+  let serverResponded = false;
+  let serverHasData = false;
+  const hasOwner = Boolean(getOwnerSessionToken());
+
   try {
-    const resp = await fetch('/api/portfolio', { cache: 'no-store' });
+    const resp = await fetch('/api/portfolio', {
+      cache: 'no-store',
+      headers: getOptionalOwnerAuthHeaders(),
+    });
     if (resp.ok) {
-      const data = (await resp.json()) as { resume?: ServerResumeMeta | null };
+      serverResponded = true;
+      const data = (await resp.json()) as {
+        hasRemoteData?: boolean;
+        resume?: ServerResumeMeta | null;
+      };
+      serverHasData = Boolean(data.hasRemoteData);
       if (data.resume?.filePath) {
-        const url = getPublicDocumentUrl(data.resume.filePath);
+        const isPublic = data.resume.isPublic === true;
+        const url = getDocumentFetchUrl(data.resume.filePath, data.resume.blobUrl, isPublic);
         if (url) {
-          const docResp = await fetch(url, { cache: 'no-store' });
+          const docResp = await fetch(url, sameOriginFetchOptions(url));
           if (docResp.ok) {
             const rawBlob = await docResp.blob();
             const blob =
@@ -244,8 +271,9 @@ export async function getPrivateResume(_isOwner = true): Promise<PrivateResumeRe
               sizeBytes: Number(data.resume.sizeBytes) || blob.size,
               updatedAt: data.resume.updatedAt,
               blob,
-              isPublic: true,
+              isPublic,
               storagePath: data.resume.filePath,
+              ...(isPublic && data.resume.blobUrl ? { blobUrl: data.resume.blobUrl } : {}),
             };
           }
         }
@@ -255,36 +283,64 @@ export async function getPrivateResume(_isOwner = true): Promise<PrivateResumeRe
     // Fall back to local IndexedDB below
   }
 
+  if (serverResponded && serverHasData && !hasOwner) {
+    return null;
+  }
+
   const local = await getLocalResumeRecord().catch(() => null);
   if (!local) return null;
+  const localIsPublic = local.isPublic ?? true;
+  if (!hasOwner && !localIsPublic) {
+    return null;
+  }
   return {
     ...local,
-    isPublic: true,
+    isPublic: localIsPublic,
   };
 }
 
 export async function getPublicResumeStatus(): Promise<{ exists: boolean; isPublic: boolean }> {
+  let serverResponded = false;
+  let serverHasData = false;
+  const hasOwner = Boolean(getOwnerSessionToken());
+
   try {
-    const resp = await fetch('/api/portfolio', { cache: 'no-store' });
+    const resp = await fetch('/api/portfolio', {
+      cache: 'no-store',
+      headers: getOptionalOwnerAuthHeaders(),
+    });
     if (resp.ok) {
-      const data = (await resp.json()) as { resume?: ServerResumeMeta | null };
+      serverResponded = true;
+      const data = (await resp.json()) as {
+        hasRemoteData?: boolean;
+        resume?: ServerResumeMeta | null;
+      };
+      serverHasData = Boolean(data.hasRemoteData);
       if (data.resume?.filePath) {
-        return { exists: true, isPublic: true };
+        return { exists: true, isPublic: data.resume.isPublic === true };
       }
     }
   } catch {
     // Fall back to IndexedDB
   }
 
+  if (serverResponded && serverHasData && !hasOwner) {
+    return { exists: false, isPublic: false };
+  }
+
   const local = await getLocalResumeRecord().catch(() => null);
   if (!local) return { exists: false, isPublic: true };
-  return { exists: true, isPublic: true };
+  const localIsPublic = local.isPublic ?? true;
+  if (!hasOwner && !localIsPublic) {
+    return { exists: false, isPublic: false };
+  }
+  return { exists: true, isPublic: localIsPublic };
 }
 
 export async function savePrivateResume(
   file: File,
   onProgress?: (percent: number) => void,
-  _isPublic = true,
+  isPublic = true,
 ): Promise<PrivateResumeRecord> {
   const validation = validateResumePdf(file);
   if (!validation.valid) {
@@ -300,6 +356,7 @@ export async function savePrivateResume(
     file.name,
     'application/pdf',
     (pct) => onProgress?.(Math.max(50, pct)),
+    { isPublic },
   );
 
   const metaResp = await fetch('/api/documents/resume', {
@@ -310,9 +367,11 @@ export async function savePrivateResume(
     },
     body: JSON.stringify({
       filePath: uploaded.filePath,
+      ...(uploaded.blobUrl ? { blobUrl: uploaded.blobUrl } : {}),
       fileName: file.name,
       mimeType: 'application/pdf',
       sizeBytes: file.size,
+      isPublic,
     }),
   });
 
@@ -328,16 +387,32 @@ export async function savePrivateResume(
     sizeBytes: file.size,
     updatedAt: uploaded.updatedAt,
     blob,
-    isPublic: true,
+    isPublic,
     storagePath: uploaded.filePath,
+    ...(isPublic && uploaded.blobUrl ? { blobUrl: uploaded.blobUrl } : {}),
   };
 
-  await putLocalResumeRecord(record).catch(() => undefined);
+  // Avoid writing new private server-backed blobs into unencrypted IndexedDB
+  if (isPublic || !uploaded.blobUrl) {
+    await putLocalResumeRecord(record).catch(() => undefined);
+  }
   return record;
 }
 
-export async function setResumeVisibility(_isPublic: boolean): Promise<void> {
-  // Resume visibility is public for all portfolio visitors.
+export async function setResumeVisibility(isPublic: boolean): Promise<void> {
+  const authHeaders = getOwnerAuthHeaders();
+  const resp = await fetch('/api/documents/resume/visibility', {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify({ isPublic }),
+  });
+  if (!resp.ok) {
+    const errBody = (await resp.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errBody.error || 'Failed to update resume visibility.');
+  }
 }
 
 export async function deletePrivateResume(): Promise<void> {
@@ -380,10 +455,22 @@ export async function getLocalResumePhoto(): Promise<PrivateResumePhotoRecord | 
 }
 
 export async function getPrivateResumePhoto(): Promise<PrivateResumePhotoRecord | null> {
+  let serverResponded = false;
+  let serverHasData = false;
+  const hasOwner = Boolean(getOwnerSessionToken());
+
   try {
-    const resp = await fetch('/api/portfolio', { cache: 'no-store' });
+    const resp = await fetch('/api/portfolio', {
+      cache: 'no-store',
+      headers: getOptionalOwnerAuthHeaders(),
+    });
     if (resp.ok) {
-      const data = (await resp.json()) as { profilePhoto?: ServerPhotoMeta | null };
+      serverResponded = true;
+      const data = (await resp.json()) as {
+        hasRemoteData?: boolean;
+        profilePhoto?: ServerPhotoMeta | null;
+      };
+      serverHasData = Boolean(data.hasRemoteData);
       const photo = data.profilePhoto;
       if (photo) {
         if (photo.deleted || !photo.filePath) {
@@ -396,9 +483,10 @@ export async function getPrivateResumePhoto(): Promise<PrivateResumePhotoRecord 
             deleted: true,
           };
         }
-        const url = getPublicDocumentUrl(photo.filePath);
+        const isPublic = photo.isPublic === true;
+        const url = getDocumentFetchUrl(photo.filePath, photo.blobUrl, isPublic);
         if (url) {
-          const imgResp = await fetch(url, { cache: 'no-store' });
+          const imgResp = await fetch(url, sameOriginFetchOptions(url));
           if (imgResp.ok) {
             const blob = await imgResp.blob();
             return {
@@ -420,12 +508,17 @@ export async function getPrivateResumePhoto(): Promise<PrivateResumePhotoRecord 
     // Fall back to local IndexedDB
   }
 
+  if (serverResponded && serverHasData && !hasOwner) {
+    return null;
+  }
+
   return getLocalResumePhoto().catch(() => null);
 }
 
 export async function savePrivateResumePhoto(
   file: File,
   _cloudUrl?: string,
+  isPublic = true,
 ): Promise<PrivateResumePhotoRecord> {
   const validation = validateProfilePhoto(file);
   if (!validation.valid) {
@@ -439,6 +532,8 @@ export async function savePrivateResumePhoto(
     blob,
     file.name,
     validation.mimeType,
+    undefined,
+    { isPublic },
   );
 
   const metaResp = await fetch('/api/documents/profile-photo', {
@@ -449,9 +544,11 @@ export async function savePrivateResumePhoto(
     },
     body: JSON.stringify({
       filePath: uploaded.filePath,
+      ...(uploaded.blobUrl ? { blobUrl: uploaded.blobUrl } : {}),
       fileName: file.name,
       mimeType: validation.mimeType,
       sizeBytes: file.size,
+      isPublic,
     }),
   });
 
@@ -460,7 +557,7 @@ export async function savePrivateResumePhoto(
     throw new Error(errBody.error || 'Failed to save profile photo.');
   }
 
-  const publicUrl = getPublicDocumentUrl(uploaded.filePath);
+  const publicUrl = getDocumentFetchUrl(uploaded.filePath, uploaded.blobUrl, isPublic);
   const record: PrivateResumePhotoRecord = {
     id: 'main',
     fileName: file.name,
@@ -473,24 +570,28 @@ export async function savePrivateResumePhoto(
     storagePath: uploaded.filePath,
   };
 
-  const db = await openResumeDb().catch(() => null);
-  if (!db) return record;
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(PHOTO_STORE_NAME, 'readwrite');
-    const store = tx.objectStore(PHOTO_STORE_NAME);
-    const req = store.put(record);
+  if (isPublic || !uploaded.blobUrl) {
+    const db = await openResumeDb().catch(() => null);
+    if (!db) return record;
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(PHOTO_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(PHOTO_STORE_NAME);
+      const req = store.put(record);
 
-    req.onsuccess = () => resolve(record);
-    req.onerror = () => {
-      const err = req.error;
-      if (err && err.name === 'QuotaExceededError') {
-        reject(new Error('Browser storage limit reached. Please try a smaller photo.'));
-      } else {
-        reject(err ?? new Error('Unable to save profile photo.'));
-      }
-    };
-    tx.oncomplete = () => db.close();
-  });
+      req.onsuccess = () => resolve(record);
+      req.onerror = () => {
+        const err = req.error;
+        if (err && err.name === 'QuotaExceededError') {
+          reject(new Error('Browser storage limit reached. Please try a smaller photo.'));
+        } else {
+          reject(err ?? new Error('Unable to save profile photo.'));
+        }
+      };
+      tx.oncomplete = () => db.close();
+    });
+  }
+
+  return record;
 }
 
 export async function markPrivateResumePhotoDeleted(): Promise<void> {

@@ -157,10 +157,7 @@ export const ProjectsPage: React.FC = () => {
       });
       setEditingProject(null);
     } catch (err) {
-      const msg =
-        err instanceof Error
-          ? 'Unable to save project. Please confirm you are signed in as Owner.'
-          : 'Unable to save project.';
+      const msg = err instanceof Error && err.message ? err.message : 'Unable to save project.';
       setFormError(msg);
       showToast(msg);
     } finally {
@@ -175,11 +172,7 @@ export const ProjectsPage: React.FC = () => {
       await removeProject(deleteTarget.id);
       setDeleteTarget(null);
     } catch (err) {
-      showToast(
-        err instanceof Error
-          ? 'Unable to delete project. Please confirm Owner Sign-In is active.'
-          : 'Unable to delete project.',
-      );
+      showToast(err instanceof Error && err.message ? err.message : 'Unable to delete project.');
     } finally {
       setDeleting(false);
     }
