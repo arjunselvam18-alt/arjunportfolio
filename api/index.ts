@@ -20,23 +20,36 @@ function normalizeApiUrl(req: VercelLikeRequest): void {
   const qIdx = rawUrl.indexOf('?');
   const rawPath = qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl;
   const rawSearch = qIdx >= 0 ? rawUrl.slice(qIdx) : '';
+  const params = new URLSearchParams(rawSearch.startsWith('?') ? rawSearch.slice(1) : rawSearch);
 
-  const routeParam = req.query?.['...route'] ?? req.query?.route;
-  if ((rawPath === '/' || rawPath === '/api' || rawPath === '/api/[...route]') && routeParam) {
-    const segments = Array.isArray(routeParam) ? routeParam : [routeParam];
-    const joined = segments.filter(Boolean).join('/');
-    const params = new URLSearchParams(rawSearch.startsWith('?') ? rawSearch.slice(1) : rawSearch);
-    params.delete('...route');
-    params.delete('route');
-    const cleanedSearch = params.toString();
-    req.url = `/api/${joined}${cleanedSearch ? `?${cleanedSearch}` : ''}`;
+  const rewrittenPathParam =
+    params.get('__vercel_path') ??
+    (typeof req.query?.__vercel_path === 'string'
+      ? req.query.__vercel_path
+      : Array.isArray(req.query?.__vercel_path)
+        ? req.query.__vercel_path.join('/')
+        : null);
+
+  params.delete('__vercel_path');
+  const cleanedSearch = params.toString();
+  const suffix = cleanedSearch ? `?${cleanedSearch}` : '';
+
+  if (
+    (rawPath === '/' || rawPath === '/api' || rawPath === '/api/index') &&
+    rewrittenPathParam !== null
+  ) {
+    const cleanSubpath = rewrittenPathParam.replace(/^\/+/, '');
+    req.url = cleanSubpath ? `/api/${cleanSubpath}${suffix}` : `/api${suffix}`;
     return;
   }
 
   if (!rawPath.startsWith('/api')) {
     const prefixed = rawPath.startsWith('/') ? `/api${rawPath}` : `/api/${rawPath}`;
-    req.url = `${prefixed}${rawSearch}`;
+    req.url = `${prefixed}${suffix}`;
+    return;
   }
+
+  req.url = `${rawPath}${suffix}`;
 }
 
 export default function handler(req: VercelLikeRequest, res: ServerResponse): Promise<void> {
