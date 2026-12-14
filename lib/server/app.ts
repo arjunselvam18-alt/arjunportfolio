@@ -126,17 +126,17 @@ export function createApiApp(existingApp?: Express): Express {
   app.get(
     '/api/auth/status',
     asyncRoute(async (_req: Request, res: Response) => {
-      const envPass = getEnvOwnerPassword();
       const claimed = await getClaimedOwnerCredential();
+      const envPass = getEnvOwnerPassword();
       const hasClaimed = Boolean(claimed);
       res.setHeader('Cache-Control', 'no-store');
       res.json({
         ownerEmail: OWNER_EMAIL,
-        configured: Boolean(envPass || hasClaimed),
-        canClaimFirstRun: !envPass && !hasClaimed,
+        configured: Boolean(hasClaimed || envPass),
+        canClaimFirstRun: !hasClaimed && !envPass,
         claimTokenRequired: isClaimSetupTokenRequired(),
         sessionSecretConfigured: isSessionSecretConfigured(),
-        source: envPass ? 'env' : hasClaimed ? 'claimed' : 'unconfigured',
+        source: hasClaimed ? 'claimed' : envPass ? 'env' : 'unconfigured',
         storageMode: isBlobConfigured() ? 'blob' : 'local',
         publicBlobConfigured: isPublicBlobConfigured(),
         privateBlobConfigured: isPrivateBlobConfigured(),
@@ -242,7 +242,7 @@ export function createApiApp(existingApp?: Express): Express {
   );
 
   app.post(
-    '/api/auth/verify',
+    ['/api/auth/verify', '/api/auth/login'],
     jsonParser,
     asyncRoute(async (req: Request, res: Response) => {
       res.setHeader('Cache-Control', 'no-store');
@@ -276,21 +276,19 @@ export function createApiApp(existingApp?: Express): Express {
         return;
       }
 
-      const envPass = getEnvOwnerPassword();
       const claimed = await getClaimedOwnerCredential();
+      const envPass = getEnvOwnerPassword();
 
-      if (!envPass && !claimed) {
+      if (!claimed && !envPass) {
         res.status(400).json({
           error: 'Owner password is not configured yet. Please set an initial owner password.',
         });
         return;
       }
 
-      const matched = envPass
-        ? verifyPasswordAgainstEnv(password, envPass)
-        : claimed
-          ? verifyPasswordScrypt(password, claimed)
-          : false;
+      const matched = claimed
+        ? verifyPasswordScrypt(password, claimed)
+        : verifyPasswordAgainstEnv(password, envPass);
 
       if (!matched) {
         await recordAuthFailure(clientKey);
@@ -315,8 +313,9 @@ export function createApiApp(existingApp?: Express): Express {
     jsonParser,
     asyncRoute(async (req: AuthenticatedRequest, res: Response) => {
       res.setHeader('Cache-Control', 'no-store');
+      const existingClaimed = await getClaimedOwnerCredential();
       const envPass = getEnvOwnerPassword();
-      if (envPass) {
+      if (!existingClaimed && envPass) {
         res.status(400).json({
           error:
             'Owner password is controlled by the OWNER_PASSWORD environment variable on the server.',
@@ -328,7 +327,6 @@ export function createApiApp(existingApp?: Express): Express {
         typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
       const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
 
-      const existingClaimed = await getClaimedOwnerCredential();
       if (existingClaimed) {
         if (!currentPassword || !verifyPasswordScrypt(currentPassword, existingClaimed)) {
           res.status(401).json({ error: 'Incorrect current owner password' });
