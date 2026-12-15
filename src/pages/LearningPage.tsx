@@ -107,7 +107,7 @@ export const LearningPage: React.FC = () => {
       setEditing({
         ...subject,
         learningCategory: subject.learningCategory || 'Core Computer Science',
-        learningStatus: subject.learningStatus || 'Currently Exploring',
+        learningStatus: subject.learningStatus || 'Currently Learning',
         icon: subject.icon || 'book',
       });
     } else {
@@ -118,7 +118,7 @@ export const LearningPage: React.FC = () => {
         level: 'Intermediate',
         description: '',
         learningCategory: 'AI & Machine Learning',
-        learningStatus: 'Currently Exploring',
+        learningStatus: 'Currently Learning',
         icon: 'book',
         order: skills.length + 1,
         isPublic: true,
@@ -131,8 +131,17 @@ export const LearningPage: React.FC = () => {
     if (!editing) return;
     setFormError(null);
 
-    if (!editing.name.trim()) {
+    const trimmedName = editing.name.trim();
+    if (!trimmedName) {
       setFormError('Topic name is required.');
+      return;
+    }
+
+    const duplicate = learningTopics.some(
+      (s) => s.id !== editing.id && s.name.trim().toLowerCase() === trimmedName.toLowerCase(),
+    );
+    if (duplicate) {
+      setFormError(`${trimmedName} is already in your learning list.`);
       return;
     }
 
@@ -140,11 +149,11 @@ export const LearningPage: React.FC = () => {
     try {
       await upsertSkill({
         ...editing,
-        name: editing.name.trim(),
+        name: trimmedName,
         description: editing.description.trim(),
         category: 'learning',
         learningCategory: editing.learningCategory || 'Other',
-        learningStatus: editing.learningStatus || 'Currently Exploring',
+        learningStatus: editing.learningStatus || 'Currently Learning',
         icon: editing.icon || 'book',
       });
       setEditing(null);
@@ -210,7 +219,7 @@ export const LearningPage: React.FC = () => {
 
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
           {learningTopics.map((subject, idx) => {
-            const topicStatus: LearningStatus = subject.learningStatus || 'Currently Exploring';
+            const topicStatus: LearningStatus = subject.learningStatus || 'Currently Learning';
             return (
               <article
                 key={subject.id}
@@ -349,7 +358,7 @@ export const LearningPage: React.FC = () => {
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-[#726155]">Status</label>
                 <select
-                  value={editing.learningStatus || 'Currently Exploring'}
+                  value={editing.learningStatus || 'Currently Learning'}
                   onChange={(e) =>
                     setEditing({
                       ...editing,
@@ -358,6 +367,7 @@ export const LearningPage: React.FC = () => {
                   }
                   className="w-full rounded-xl border border-[#D6CABB] bg-[#FBF8F3] px-3 py-2 text-xs text-[#2C1E16]"
                 >
+                  <option value="Currently Learning">Currently Learning</option>
                   <option value="Currently Exploring">Currently Exploring</option>
                   <option value="Completed">Completed</option>
                 </select>

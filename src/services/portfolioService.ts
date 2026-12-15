@@ -71,6 +71,16 @@ function sanitizeUrl(value: string | undefined, maxLen: number): string {
   return '';
 }
 
+const UPDATED_GITHUB_PROFILE_URL = 'https://github.com/arjunselvam18-alt';
+
+function normalizeLegacyGithubUrl(value: string): string {
+  const trimmed = value.trim();
+  if (/^https?:\/\/(www\.)?github\.com\/arjun1806\/?$/i.test(trimmed)) {
+    return UPDATED_GITHUB_PROFILE_URL;
+  }
+  return value;
+}
+
 function sanitizeList(items: string[] | undefined, maxItems: number, maxItemLen: number): string[] {
   if (!Array.isArray(items)) return [];
   return items
@@ -124,7 +134,7 @@ function normalizeProject(raw: Record<string, unknown>): ProjectItem {
       ? raw.technologies.map(String)
       : fallback?.technologies ?? [],
     status: String(raw.status ?? fallback?.status ?? 'Active'),
-    githubUrl: String(raw.githubUrl ?? fallback?.githubUrl ?? ''),
+    githubUrl: normalizeLegacyGithubUrl(String(raw.githubUrl ?? fallback?.githubUrl ?? '')),
     liveUrl: String(raw.liveUrl ?? fallback?.liveUrl ?? ''),
     imageUrl: String(raw.imageUrl ?? fallback?.imageUrl ?? ''),
     featured: Boolean(raw.featured ?? fallback?.featured),
@@ -189,34 +199,68 @@ export async function fetchPublicPortfolioData(_isOwner = true): Promise<Portfol
     const hasRemoteData = Boolean(remote.hasRemoteData);
 
     if (remote.profile) {
-      result.profile = {
+      const mergedProfile: PortfolioProfile = {
         ...DEFAULT_PROFILE,
         ...remote.profile,
       };
+      mergedProfile.githubUrl = normalizeLegacyGithubUrl(mergedProfile.githubUrl);
+      result.profile = mergedProfile;
       result.hasRemoteProfile = hasRemoteData || true;
     } else if (hasRemoteData) {
       result.hasRemoteProfile = true;
     }
 
-    // Respect intentionally emptied or all-private arrays when DB has been initialized
+    // Preserve all existing remote skills (such as Python and any customized records)
+    // and ensure missing default Technical & Soft skills are included without duplicates.
     if (Array.isArray(remote.skills) && (remote.skills.length > 0 || hasRemoteData)) {
-      result.skills = remote.skills.map(normalizeSkill).sort((a, b) => a.order - b.order);
+      const mergedSkills: SkillItem[] = remote.skills.map(normalizeSkill);
+      const existingIds = new Set(mergedSkills.map((s) => s.id));
+      const existingCategoryNames = new Set(
+        mergedSkills.map((s) => `${s.category}:${s.name.trim().toLowerCase()}`),
+      );
+
+      for (const defaultSkill of DEFAULT_SKILLS) {
+        if (
+          defaultSkill.category !== 'technical' &&
+          defaultSkill.category !== 'soft' &&
+          defaultSkill.category !== 'learning'
+        ) {
+          continue;
+        }
+        const key = `${defaultSkill.category}:${defaultSkill.name.trim().toLowerCase()}`;
+        if (existingIds.has(defaultSkill.id) || existingCategoryNames.has(key)) {
+          continue;
+        }
+        mergedSkills.push({ ...defaultSkill });
+        existingIds.add(defaultSkill.id);
+        existingCategoryNames.add(key);
+      }
+
+      result.skills = mergedSkills.sort((a, b) => a.order - b.order);
     }
 
-    if (
-      Array.isArray(remote.codingProfiles) &&
-      (remote.codingProfiles.length > 0 || hasRemoteData)
-    ) {
-      result.codingProfiles = remote.codingProfiles
-        .map((row) => ({
-          id: String(row.id),
-          platform: String(row.platform),
-          username: String(row.username || ''),
-          profileUrl: String(row.profileUrl || ''),
-          order: Number(row.order ?? 0),
-          isPublic: row.isPublic !== false,
-        }))
-        .sort((a, b) => a.order - b.order);
+    if (Array.isArray(remote.codingProfiles) && remote.codingProfiles.length > 0) {
+      const mappedProfiles: CodingProfile[] = remote.codingProfiles.map((row) => ({
+        id: String(row.id),
+        platform: String(row.platform),
+        username: String(row.username || ''),
+        profileUrl: String(row.profileUrl || ''),
+        order: Number(row.order ?? 0),
+        isPublic: row.isPublic !== false,
+      }));
+
+      const defaultCodeChef = DEFAULT_CODING_PROFILES.find(
+        (cp) => cp.id === 'cp-codechef' || cp.platform.trim().toLowerCase() === 'codechef',
+      );
+      const hasCodeChef = mappedProfiles.some(
+        (cp) => cp.id === 'cp-codechef' || cp.platform.trim().toLowerCase() === 'codechef',
+      );
+
+      if (!hasCodeChef && defaultCodeChef) {
+        mappedProfiles.push({ ...defaultCodeChef });
+      }
+
+      result.codingProfiles = mappedProfiles.sort((a, b) => a.order - b.order);
     }
 
     if (Array.isArray(remote.projects) && (remote.projects.length > 0 || hasRemoteData)) {
@@ -317,6 +361,7 @@ export async function seedInitialPortfolioToServer(): Promise<void> {
       ...authHeaders,
     },
     body: JSON.stringify({
+      forceMissingOnly: true,
       profile: buildProfilePayload(DEFAULT_PROFILE),
       skills: DEFAULT_SKILLS,
       codingProfiles: DEFAULT_CODING_PROFILES,

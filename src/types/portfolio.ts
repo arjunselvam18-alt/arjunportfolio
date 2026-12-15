@@ -32,7 +32,7 @@ export type SkillCategory = 'technical' | 'learning' | 'soft';
 
 export type TechnicalSubGroup = 'languages' | 'frontend' | 'database' | 'other';
 
-export type LearningStatus = 'Currently Exploring' | 'Completed';
+export type LearningStatus = 'Currently Learning' | 'Currently Exploring' | 'Completed';
 
 export type CertificateCategory = 'certificate' | 'achievement' | 'workshop';
 

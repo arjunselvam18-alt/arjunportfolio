@@ -287,18 +287,30 @@ export const AdminDashboardPage: React.FC = () => {
 
   const handleAddSkill = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newSkillName.trim()) return;
+    const trimmedName = newSkillName.trim();
+    if (!trimmedName) return;
+
+    const duplicate = skills.some(
+      (s) =>
+        s.category === newSkillCategory &&
+        s.name.trim().toLowerCase() === trimmedName.toLowerCase(),
+    );
+    if (duplicate) {
+      showToast(`${trimmedName} is already in this category.`);
+      return;
+    }
+
     setSavingSkill(true);
     try {
       const nextSkill: SkillItem = {
         id: `${newSkillCategory}-${Date.now()}`,
-        name: newSkillName.trim(),
+        name: trimmedName,
         category: newSkillCategory,
         subGroup: newSkillCategory === 'technical' ? newSkillSubGroup : undefined,
         level: newSkillLevel,
         description: newSkillDesc.trim(),
         learningCategory: newSkillCategory === 'learning' ? 'Core Computer Science' : undefined,
-        learningStatus: newSkillCategory === 'learning' ? 'Currently Exploring' : undefined,
+        learningStatus: newSkillCategory === 'learning' ? 'Currently Learning' : undefined,
         order: skills.length + 1,
         isPublic: true,
       };
@@ -990,7 +1002,7 @@ export const AdminDashboardPage: React.FC = () => {
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       <select
-                        value={topic.learningStatus || 'Currently Exploring'}
+                        value={topic.learningStatus || 'Currently Learning'}
                         onChange={(e) =>
                           void upsertSkill({
                             ...topic,
@@ -999,6 +1011,7 @@ export const AdminDashboardPage: React.FC = () => {
                         }
                         className="rounded-lg border border-[#D6CABB] bg-[#FBF8F3] px-2 py-1 text-[11px]"
                       >
+                        <option value="Currently Learning">Currently Learning</option>
                         <option value="Currently Exploring">Currently Exploring</option>
                         <option value="Completed">Completed</option>
                       </select>

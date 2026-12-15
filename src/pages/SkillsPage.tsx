@@ -476,8 +476,20 @@ export const SkillsPage: React.FC = () => {
     if (!editingSkill) return;
     setFormError(null);
 
-    if (!editingSkill.name.trim()) {
+    const trimmedName = editingSkill.name.trim();
+    if (!trimmedName) {
       setFormError('Skill name is required.');
+      return;
+    }
+
+    const duplicate = skills.some(
+      (s) =>
+        s.id !== editingSkill.id &&
+        s.category === editingSkill.category &&
+        s.name.trim().toLowerCase() === trimmedName.toLowerCase(),
+    );
+    if (duplicate) {
+      setFormError(`${trimmedName} already exists in this category.`);
       return;
     }
 
