@@ -34,6 +34,7 @@ export interface PrivateCertificateRecord {
   mimeType: AllowedCertMime;
   sizeBytes: number;
   isPublic?: boolean;
+  sortOrder?: number;
   storagePath?: string;
   blobUrl?: string;
   createdAt: string;
@@ -165,6 +166,7 @@ interface ServerCredentialRow {
   mimeType?: string;
   sizeBytes?: number;
   isPublic: boolean;
+  sortOrder?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -391,6 +393,21 @@ export async function listAllLocalCredentialsForMigration(): Promise<{
 
 // ---------- 1. Certificates ----------
 
+function compareCertificatesByOrder(
+  a: Pick<CertificateMeta, 'id' | 'sortOrder' | 'createdAt'>,
+  b: Pick<CertificateMeta, 'id' | 'sortOrder' | 'createdAt'>,
+): number {
+  const aHas = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder);
+  const bHas = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder);
+  if (aHas && bHas && a.sortOrder !== b.sortOrder) {
+    return (a.sortOrder as number) - (b.sortOrder as number);
+  }
+  if (aHas !== bHas) return aHas ? -1 : 1;
+  const timeDiff = new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+  if (Number.isFinite(timeDiff) && timeDiff !== 0) return timeDiff;
+  return a.id.localeCompare(b.id);
+}
+
 export async function listPrivateCertificates(_isOwner = true): Promise<{
   items: CertificateMeta[];
   imageBlobs: Record<string, Blob>;
@@ -429,6 +446,9 @@ export async function listPrivateCertificates(_isOwner = true): Promise<{
           mimeType,
           sizeBytes: Number(row.sizeBytes) || 0,
           isPublic,
+          ...(typeof row.sortOrder === 'number' && Number.isFinite(row.sortOrder)
+            ? { sortOrder: row.sortOrder }
+            : {}),
           storagePath: row.filePath,
           ...(isPublic && row.blobUrl ? { blobUrl: row.blobUrl } : {}),
           createdAt: row.createdAt,
@@ -466,6 +486,9 @@ export async function listPrivateCertificates(_isOwner = true): Promise<{
           mimeType: rec.mimeType,
           sizeBytes: rec.sizeBytes,
           isPublic: localPublic,
+          ...(typeof rec.sortOrder === 'number' && Number.isFinite(rec.sortOrder)
+            ? { sortOrder: rec.sortOrder }
+            : {}),
           storagePath: rec.storagePath,
           blobUrl: rec.blobUrl,
           createdAt: rec.createdAt,
@@ -475,7 +498,7 @@ export async function listPrivateCertificates(_isOwner = true): Promise<{
     }
   }
 
-  items.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  items.sort(compareCertificatesByOrder);
   return { items, imageBlobs };
 }
 
@@ -510,6 +533,9 @@ export async function getPrivateCertificateRecord(
           mimeType,
           sizeBytes: Number(row.sizeBytes) || blob.size,
           isPublic,
+          ...(typeof row.sortOrder === 'number' && Number.isFinite(row.sortOrder)
+            ? { sortOrder: row.sortOrder }
+            : {}),
           storagePath: row.filePath,
           ...(isPublic && row.blobUrl ? { blobUrl: row.blobUrl } : {}),
           createdAt: row.createdAt,
@@ -631,6 +657,21 @@ export async function savePrivateCertificate(
     throw new Error(errBody.error || 'Failed to save certificate.');
   }
 
+  const existingSortOrder =
+    typeof existingRemoteRow?.sortOrder === 'number' && Number.isFinite(existingRemoteRow.sortOrder)
+      ? existingRemoteRow.sortOrder
+      : typeof existingLocal?.sortOrder === 'number' && Number.isFinite(existingLocal.sortOrder)
+        ? existingLocal.sortOrder
+        : undefined;
+
+  const savedBody = (await saveResp.json().catch(() => ({}))) as {
+    item?: { sortOrder?: number };
+  };
+  const savedSortOrder =
+    typeof savedBody.item?.sortOrder === 'number' && Number.isFinite(savedBody.item.sortOrder)
+      ? savedBody.item.sortOrder
+      : existingSortOrder;
+
   if (blob && (isPublic || !blobUrl)) {
     const localRecord: PrivateCertificateRecord = {
       id,
@@ -645,6 +686,7 @@ export async function savePrivateCertificate(
       mimeType,
       sizeBytes,
       isPublic,
+      ...(savedSortOrder !== undefined ? { sortOrder: savedSortOrder } : {}),
       storagePath,
       blobUrl,
       createdAt,
@@ -668,6 +710,7 @@ export async function savePrivateCertificate(
       mimeType,
       sizeBytes,
       isPublic,
+      ...(savedSortOrder !== undefined ? { sortOrder: savedSortOrder } : {}),
       storagePath,
       ...(isPublic && blobUrl ? { blobUrl } : {}),
       createdAt,
@@ -675,6 +718,37 @@ export async function savePrivateCertificate(
     },
     imageBlob: blob && mimeType !== 'application/pdf' ? blob : undefined,
   };
+}
+
+export async function reorderPrivateCertificates(orderedIds: string[]): Promise<void> {
+  const authHeaders = getOwnerAuthHeaders();
+  const resp = await fetch('/api/portfolio/credentials/certificate/reorder', {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify({ orderedIds }),
+  });
+  if (!resp.ok) {
+    const errBody = (await resp.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errBody.error || 'Failed to save certificate order.');
+  }
+
+  const orderMap = new Map(orderedIds.map((id, index) => [id, index]));
+  const localRecords = await listLocalStoreRecords<PrivateCertificateRecord>(CERT_STORE).catch(
+    () => [],
+  );
+  await Promise.all(
+    localRecords.map(async (rec) => {
+      const nextOrder = orderMap.get(rec.id);
+      if (nextOrder !== undefined && rec.sortOrder !== nextOrder) {
+        await putLocalStoreRecord(CERT_STORE, { ...rec, sortOrder: nextOrder }).catch(
+          () => undefined,
+        );
+      }
+    }),
+  );
 }
 
 export async function deletePrivateCertificate(id: string): Promise<void> {

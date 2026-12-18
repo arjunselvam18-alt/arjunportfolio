@@ -60,6 +60,8 @@ import {
   listContactMessages,
   lookupDocumentAccess,
   markProfilePhotoDeletedMeta,
+  reorderCredentials,
+  reorderSkills,
   saveMarksheetMeta,
   saveProfilePhotoMeta,
   saveResumeMeta,
@@ -518,6 +520,20 @@ export function createApiApp(existingApp?: Express): Express {
   );
 
   app.put(
+    '/api/portfolio/skills/reorder',
+    requireOwnerAuth,
+    jsonParser,
+    asyncRoute(async (req: Request, res: Response) => {
+      const result = await reorderSkills(req.body?.items);
+      if ('error' in result) {
+        res.status(400).json({ error: result.error });
+        return;
+      }
+      res.json({ ok: true, updated: result.updated });
+    }),
+  );
+
+  app.put(
     '/api/portfolio/skills/:id',
     requireOwnerAuth,
     jsonParser,
@@ -789,6 +805,25 @@ export function createApiApp(existingApp?: Express): Express {
         return;
       }
       res.json({ ok: true });
+    }),
+  );
+
+  app.put(
+    '/api/portfolio/credentials/:kind/reorder',
+    requireOwnerAuth,
+    jsonParser,
+    asyncRoute(async (req: Request, res: Response) => {
+      const kind = String(req.params.kind || '');
+      if (kind !== 'certificate' && kind !== 'achievement' && kind !== 'workshop') {
+        res.status(400).json({ error: 'Invalid credential kind.' });
+        return;
+      }
+      const result = await reorderCredentials(kind, req.body?.orderedIds);
+      if ('error' in result) {
+        res.status(result.status || 400).json({ error: result.error });
+        return;
+      }
+      res.json({ ok: true, updated: result.updated });
     }),
   );
 

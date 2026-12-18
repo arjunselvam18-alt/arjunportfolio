@@ -9,6 +9,7 @@ import {
   ExternalLink,
   Eye,
   FileText,
+  GripVertical,
   Layers,
   Lock,
   Maximize2,
@@ -23,7 +24,9 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { PdfPreviewViewer } from '../components/PdfPreviewViewer';
+import { SortableDragPreview } from '../components/SortableDragPreview';
 import { usePortfolio } from '../context/PortfolioContext';
+import { useSortableGrid } from '../hooks/useSortableGrid';
 import {
   ACCEPTED_CERT_INPUT,
   AchievementMeta,
@@ -41,6 +44,7 @@ import {
   listPrivateAchievements,
   listPrivateCertificates,
   listPrivateWorkshops,
+  reorderPrivateCertificates,
   savePrivateAchievement,
   savePrivateCertificate,
   savePrivateWorkshop,
@@ -171,7 +175,50 @@ export const CertificatesPage: React.FC = () => {
   const [viewerFullscreen, setViewerFullscreen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [reordering, setReordering] = useState(false);
   const [actionBusyKey, setActionBusyKey] = useState<string | null>(null);
+
+  const handleReorderCertificates = useCallback(
+    async (nextItems: CertificateMeta[], previousItems: CertificateMeta[]) => {
+      if (reordering) return;
+      setReordering(true);
+      const updated = nextItems.map((item, idx) => ({
+        ...item,
+        sortOrder: idx,
+      }));
+      setCertificates(updated);
+
+      try {
+        assertOwner();
+        await reorderPrivateCertificates(updated.map((item) => item.id));
+        showToast('Certificate order saved.');
+      } catch (err) {
+        setCertificates(previousItems);
+        showToast(
+          err instanceof Error && err.message ? err.message : 'Unable to save certificate order.',
+        );
+      } finally {
+        setReordering(false);
+      }
+    },
+    [assertOwner, reordering, showToast],
+  );
+
+  const getCertificateLabel = useCallback((item: CertificateMeta) => item.title, []);
+  const {
+    containerRef: certContainerRef,
+    previewRef: certPreviewRef,
+    activeId: activeCertId,
+    overId: overCertId,
+    activeLabel: activeCertLabel,
+    getItemProps: getCertItemProps,
+    getHandleProps: getCertHandleProps,
+  } = useSortableGrid({
+    items: certificates,
+    enabled: isEditVerified && !saving && !deleting && !reordering && certificates.length > 1,
+    getLabel: getCertificateLabel,
+    onReorder: handleReorderCertificates,
+  });
 
   const certFileInputRef = useRef<HTMLInputElement>(null);
   const achFileInputRef = useRef<HTMLInputElement>(null);
@@ -493,7 +540,9 @@ export const CertificatesPage: React.FC = () => {
 
       setCertificates((prev) =>
         prev.some((c) => c.id === meta.id)
-          ? prev.map((c) => (c.id === meta.id ? meta : c))
+          ? prev.map((c) =>
+              c.id === meta.id ? { ...meta, sortOrder: meta.sortOrder ?? c.sortOrder } : c,
+            )
           : [meta, ...prev],
       );
       setOrRevokePreview(`certificate:${meta.id}`, imageBlob, replaced);
@@ -880,17 +929,40 @@ export const CertificatesPage: React.FC = () => {
             </button>
           </div>
         ) : (
-          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {certificates.map((item) => {
+          <div
+            ref={certContainerRef}
+            data-sortable-container=""
+            className="grid md:grid-cols-2 lg:grid-cols-3 gap-6"
+          >
+            {certificates.map((item, idx) => {
               const isBusy = actionBusyKey === `certificate:${item.id}`;
               const imagePreview = previewUrls[`certificate:${item.id}`];
               const isPdf = item.mimeType === 'application/pdf';
+              const isDragging = activeCertId === item.id;
+              const isDropTarget = overCertId === item.id;
+              const canShowHandle = certificates.length > 1;
+              const handleProps = getCertHandleProps(item, idx);
 
               return (
                 <article
                   key={item.id}
-                  className="rounded-2xl border border-[#E3DACD] bg-[#FFFDF9] overflow-hidden flex flex-col justify-between shadow-[0_4px_18px_rgba(44,30,22,0.03)] hover:shadow-[0_10px_28px_rgba(44,30,22,0.06)] transition-shadow"
+                  {...getCertItemProps(item.id)}
+                  className={`relative rounded-2xl border overflow-hidden flex flex-col justify-between transition-all duration-200 ${
+                    isDragging
+                      ? 'border-dashed border-[#B89352] bg-[#FFFDF9] opacity-45 scale-[0.99] shadow-none'
+                      : isDropTarget
+                        ? 'border-[#B89352] bg-[#FBF8F3] ring-2 ring-[#B89352]/45 shadow-[0_12px_30px_rgba(44,30,22,0.12)]'
+                        : 'border-[#E3DACD] bg-[#FFFDF9] shadow-[0_4px_18px_rgba(44,30,22,0.03)] hover:shadow-[0_10px_28px_rgba(44,30,22,0.06)]'
+                  }`}
                 >
+                  {isDropTarget && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 z-10 rounded-full bg-[#B89352] px-2.5 py-0.5 text-[10px] font-semibold tracking-wide text-[#FFFDF9] shadow-xs"
+                    >
+                      Move here
+                    </span>
+                  )}
                   <div>
                     <button
                       type="button"
@@ -950,6 +1022,34 @@ export const CertificatesPage: React.FC = () => {
                         </div>
 
                         <div className="flex items-center gap-1 shrink-0">
+                          {canShowHandle && (
+                            <button
+                              type="button"
+                              disabled={reordering || isBusy}
+                              {...handleProps}
+                              onClick={
+                                !isEditVerified
+                                  ? () =>
+                                      requestOwnerAction(() =>
+                                        showToast(
+                                          'Owner verified. Drag any certificate handle to reorder.',
+                                        ),
+                                      )
+                                  : undefined
+                              }
+                              aria-label={`Reorder ${item.title}`}
+                              title={
+                                isEditVerified
+                                  ? 'Drag to reorder (or use arrow keys)'
+                                  : 'Verify owner access to reorder'
+                              }
+                              className={`p-1.5 rounded-lg text-[#726155] hover:text-[#2C1E16] hover:bg-[#F3EDE2] transition-colors touch-none select-none disabled:opacity-40 ${
+                                isEditVerified ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
+                              }`}
+                            >
+                              <GripVertical className="w-4 h-4" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => requestOwnerAction(() => openEditCertificate(item))}
@@ -1046,6 +1146,7 @@ export const CertificatesPage: React.FC = () => {
             })}
           </div>
         )}
+        <SortableDragPreview label={activeCertLabel} previewRef={certPreviewRef} />
       </motion.section>
 
       {/* ================================================================= */}

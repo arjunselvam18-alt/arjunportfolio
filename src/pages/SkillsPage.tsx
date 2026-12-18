@@ -1,6 +1,17 @@
-import React, { useEffect, useState } from 'react';
-import { AlertCircle, Edit3, ExternalLink, Plus, Save, Trash2, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  Edit3,
+  ExternalLink,
+  GripVertical,
+  Plus,
+  Save,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { SortableDragPreview } from '../components/SortableDragPreview';
 import { usePortfolio } from '../context/PortfolioContext';
+import { useSortableGrid } from '../hooks/useSortableGrid';
 import { isValidPortfolioUrl } from '../services/portfolioService';
 import {
   CodingProfile,
@@ -411,6 +422,180 @@ const LinkedInOfficialLogo: React.FC = () => (
   </svg>
 );
 
+interface SortableTechnicalGroupGridProps {
+  groupSkills: SkillItem[];
+  isEditVerified: boolean;
+  disabled: boolean;
+  reordering: boolean;
+  onRequestVerify: () => void;
+  onReorder: (nextGroupSkills: SkillItem[]) => Promise<void>;
+  onEdit: (skill: SkillItem) => void;
+  onDelete: (skill: SkillItem) => void;
+  onLevelChange: (skill: SkillItem, nextLevel: SkillLevel) => void;
+}
+
+const SortableTechnicalGroupGrid: React.FC<SortableTechnicalGroupGridProps> = ({
+  groupSkills,
+  isEditVerified,
+  disabled,
+  reordering,
+  onRequestVerify,
+  onReorder,
+  onEdit,
+  onDelete,
+  onLevelChange,
+}) => {
+  const getSkillLabel = useCallback((skill: SkillItem) => skill.name, []);
+  const { containerRef, previewRef, activeId, overId, activeLabel, getItemProps, getHandleProps } =
+    useSortableGrid({
+      items: groupSkills,
+      enabled: isEditVerified && !disabled && groupSkills.length > 1,
+      getLabel: getSkillLabel,
+      onReorder,
+    });
+
+  const canShowHandle = groupSkills.length > 1;
+
+  return (
+    <>
+      <div
+        ref={containerRef}
+        data-sortable-container=""
+        className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6"
+      >
+        {groupSkills.map((skill, idx) => {
+          const levelMeta = LEVEL_INFO[skill.level] || LEVEL_INFO.Intermediate;
+          const isDragging = activeId === skill.id;
+          const isDropTarget = overId === skill.id;
+          const handleProps = getHandleProps(skill, idx);
+
+          return (
+            <article
+              key={skill.id}
+              {...getItemProps(skill.id)}
+              className={`relative rounded-2xl border p-6 flex flex-col justify-between gap-5 transition-all duration-200 ${
+                isDragging
+                  ? 'border-dashed border-[#B89352] bg-[#FFFDF9] opacity-45 scale-[0.99] shadow-none'
+                  : isDropTarget
+                    ? 'border-[#B89352] bg-[#FBF8F3] ring-2 ring-[#B89352]/45 shadow-[0_12px_28px_rgba(44,30,22,0.1)]'
+                    : 'border-[#E3DACD] bg-[#FFFDF9] shadow-[0_4px_20px_rgba(44,30,22,0.03)] hover:-translate-y-0.5 hover:border-[#B89352]/70'
+              }`}
+            >
+              {isDropTarget && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 z-10 rounded-full bg-[#B89352] px-2.5 py-0.5 text-[10px] font-semibold tracking-wide text-[#FFFDF9] shadow-xs"
+                >
+                  Move here
+                </span>
+              )}
+              <div className="space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="w-11 h-11 rounded-xl border border-[#E3DACD] bg-[#F3EDE2] flex items-center justify-center shrink-0">
+                      <TechLogo name={skill.name} />
+                    </div>
+                    <div className="min-w-0">
+                      <h4 className="font-display text-lg font-semibold text-[#2C1E16] truncate">
+                        {skill.name}
+                      </h4>
+                      <p className="text-xs text-[#8F6D36] font-medium mt-0.5">
+                        Level {levelMeta.number} · {levelMeta.label}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    {canShowHandle && (
+                      <button
+                        type="button"
+                        disabled={reordering}
+                        {...handleProps}
+                        onClick={!isEditVerified ? onRequestVerify : undefined}
+                        aria-label={`Reorder ${skill.name}`}
+                        title={
+                          isEditVerified
+                            ? 'Drag to reorder (or use arrow keys)'
+                            : 'Verify owner access to reorder'
+                        }
+                        className={`p-1.5 rounded-lg text-[#8A786B] hover:text-[#2C1E16] hover:bg-[#F3EDE2] transition-colors touch-none select-none disabled:opacity-40 ${
+                          isEditVerified ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
+                        }`}
+                      >
+                        <GripVertical className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onEdit(skill)}
+                      aria-label={`Edit ${skill.name}`}
+                      className="p-1.5 text-[#8A786B] hover:text-[#2C1E16] transition-colors"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDelete(skill)}
+                      aria-label={`Delete ${skill.name}`}
+                      className="p-1.5 text-[#8A786B] hover:text-[#8E3B2E] transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {skill.description && (
+                  <p className="text-xs text-[#726155] leading-relaxed">{skill.description}</p>
+                )}
+              </div>
+
+              <div className="pt-3.5 border-t border-[#E3DACD] space-y-2.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-mono tabular-nums font-semibold text-[#2C1E16]">
+                    Level {levelMeta.number} of 6
+                  </span>
+                  <span className="font-editorial text-sm text-[#8F6D36]">{levelMeta.label}</span>
+                </div>
+
+                <div
+                  className="grid grid-cols-6 gap-1.5"
+                  role="img"
+                  aria-label={`Level ${levelMeta.number} out of 6: ${levelMeta.label}`}
+                >
+                  {Array.from({ length: 6 }, (_, stepIdx) => (
+                    <span
+                      key={stepIdx}
+                      className={`h-1 rounded-xs transition-colors ${
+                        stepIdx < levelMeta.number ? 'bg-[#B89352]' : 'bg-[#ECE3D5]'
+                      }`}
+                    />
+                  ))}
+                </div>
+
+                <div className="pt-1">
+                  <label className="sr-only">Skill level for {skill.name}</label>
+                  <select
+                    value={skill.level}
+                    onChange={(e) => onLevelChange(skill, e.target.value as SkillLevel)}
+                    className="w-full rounded-xl border border-[#D6CABB] bg-[#FBF8F3] px-3 py-2 text-xs text-[#2C1E16]"
+                  >
+                    {SKILL_LEVELS.map((lvl, levelIdx) => (
+                      <option key={lvl} value={lvl}>
+                        Level {levelIdx + 1} — {lvl}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </article>
+          );
+        })}
+      </div>
+      <SortableDragPreview label={activeLabel} previewRef={previewRef} />
+    </>
+  );
+};
+
 export const SkillsPage: React.FC = () => {
   const {
     profile,
@@ -420,6 +605,7 @@ export const SkillsPage: React.FC = () => {
     isEditVerified,
     requestOwnerAction,
     upsertSkill,
+    reorderSkills,
     removeSkill,
     updateCodingProfile,
     showToast,
@@ -428,14 +614,104 @@ export const SkillsPage: React.FC = () => {
   const [editingSkill, setEditingSkill] = useState<SkillItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<SkillItem | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [reordering, setReordering] = useState(false);
 
   const [editingCp, setEditingCp] = useState<CodingProfile | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const advancedTechnical = technicalSkills.filter((s) => s.level === 'Advanced');
-  const inProgressTechnical = technicalSkills.filter((s) => s.level !== 'Advanced');
-  const softSkills = skills.filter((s) => s.category === 'soft');
+  const advancedTechnical = useMemo(
+    () =>
+      technicalSkills
+        .filter((s) => s.level === 'Advanced')
+        .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id)),
+    [technicalSkills],
+  );
+  const inProgressTechnical = useMemo(
+    () =>
+      technicalSkills
+        .filter((s) => s.level !== 'Advanced')
+        .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id)),
+    [technicalSkills],
+  );
+  const softSkills = useMemo(
+    () =>
+      skills
+        .filter((s) => s.category === 'soft')
+        .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id)),
+    [skills],
+  );
+
+  const handleRequestReorderVerify = useCallback(() => {
+    requestOwnerAction(() => showToast('Owner verified. Drag any skill handle to reorder.'));
+  }, [requestOwnerAction, showToast]);
+
+  const handleReorderTechnicalGroup = useCallback(
+    async (nextGroupSkills: SkillItem[]) => {
+      if (reordering) return;
+      setReordering(true);
+      try {
+        const orderedTechnical = [...technicalSkills].sort(
+          (a, b) => a.order - b.order || a.id.localeCompare(b.id),
+        );
+        const groupIdSet = new Set(nextGroupSkills.map((s) => s.id));
+        let cursor = 0;
+        const replaced = orderedTechnical.map((item) => {
+          if (groupIdSet.has(item.id)) {
+            const replacement = nextGroupSkills[cursor];
+            cursor += 1;
+            return replacement;
+          }
+          return item;
+        });
+        const updatedTechnical = replaced.map((item, idx) => ({
+          ...item,
+          order: idx + 1,
+        }));
+        await reorderSkills(updatedTechnical, 'Technical skills order saved.');
+      } catch {
+        // Error toast and rollback handled by PortfolioContext
+      } finally {
+        setReordering(false);
+      }
+    },
+    [reorderSkills, reordering, technicalSkills],
+  );
+
+  const handleReorderSoftSkills = useCallback(
+    async (nextSoftSkills: SkillItem[]) => {
+      if (reordering) return;
+      setReordering(true);
+      try {
+        const updatedSoft = nextSoftSkills.map((item, idx) => ({
+          ...item,
+          order: idx + 1,
+        }));
+        await reorderSkills(updatedSoft, 'Soft skills order saved.');
+      } catch {
+        // Error toast and rollback handled by PortfolioContext
+      } finally {
+        setReordering(false);
+      }
+    },
+    [reorderSkills, reordering],
+  );
+
+  const getSoftSkillLabel = useCallback((skill: SkillItem) => skill.name, []);
+  const {
+    containerRef: softContainerRef,
+    previewRef: softPreviewRef,
+    activeId: activeSoftId,
+    overId: overSoftId,
+    activeLabel: activeSoftLabel,
+    getItemProps: getSoftItemProps,
+    getHandleProps: getSoftHandleProps,
+  } = useSortableGrid({
+    items: softSkills,
+    enabled: isEditVerified && !saving && !deleting && !reordering && softSkills.length > 1,
+    getLabel: getSoftSkillLabel,
+    onReorder: handleReorderSoftSkills,
+  });
 
   useEffect(() => {
     if (!deleteTarget && !editingSkill && !editingCp) return;
@@ -465,7 +741,7 @@ export const SkillsPage: React.FC = () => {
         subGroup: 'languages',
         level: 'Intermediate',
         description: '',
-        order: skills.length + 1,
+        order: Math.max(0, ...technicalSkills.map((s) => s.order)) + 1,
         isPublic: true,
       });
     }
@@ -493,12 +769,21 @@ export const SkillsPage: React.FC = () => {
       return;
     }
 
+    const exists = skills.some((s) => s.id === editingSkill.id);
+    const nextOrder = exists
+      ? editingSkill.order
+      : Math.max(
+          0,
+          ...skills.filter((s) => s.category === editingSkill.category).map((s) => s.order),
+        ) + 1;
+
     setSaving(true);
     try {
       await upsertSkill({
         ...editingSkill,
         name: editingSkill.name.trim(),
         description: editingSkill.description.trim(),
+        order: nextOrder,
         subGroup:
           editingSkill.category === 'technical'
             ? editingSkill.subGroup || 'other'
@@ -562,106 +847,13 @@ export const SkillsPage: React.FC = () => {
     }
   };
 
-  const renderTechnicalSkillCard = (skill: SkillItem) => {
-    const levelMeta = LEVEL_INFO[skill.level] || LEVEL_INFO.Intermediate;
-    return (
-      <article
-        key={skill.id}
-        className="rounded-2xl border border-[#E3DACD] bg-[#FFFDF9] p-6 flex flex-col justify-between gap-5 shadow-[0_4px_20px_rgba(44,30,22,0.03)] transition-all duration-200 hover:-translate-y-0.5 hover:border-[#B89352]/70"
-      >
-        <div className="space-y-4">
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex items-center gap-3.5 min-w-0">
-              <div className="w-11 h-11 rounded-xl border border-[#E3DACD] bg-[#F3EDE2] flex items-center justify-center shrink-0">
-                <TechLogo name={skill.name} />
-              </div>
-              <div className="min-w-0">
-                <h4 className="font-display text-lg font-semibold text-[#2C1E16] truncate">
-                  {skill.name}
-                </h4>
-                <p className="text-xs text-[#8F6D36] font-medium mt-0.5">
-                  Level {levelMeta.number} · {levelMeta.label}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={() => requestOwnerAction(() => openSkillModal(skill))}
-                aria-label={`Edit ${skill.name}`}
-                className="p-1.5 text-[#8A786B] hover:text-[#2C1E16] transition-colors"
-              >
-                <Edit3 className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => requestOwnerAction(() => setDeleteTarget(skill))}
-                aria-label={`Delete ${skill.name}`}
-                className="p-1.5 text-[#8A786B] hover:text-[#8E3B2E] transition-colors"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-
-          {skill.description && (
-            <p className="text-xs text-[#726155] leading-relaxed">{skill.description}</p>
-          )}
-        </div>
-
-        <div className="pt-3.5 border-t border-[#E3DACD] space-y-2.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-mono tabular-nums font-semibold text-[#2C1E16]">
-              Level {levelMeta.number} of 6
-            </span>
-            <span className="font-editorial text-sm text-[#8F6D36]">{levelMeta.label}</span>
-          </div>
-
-          <div
-            className="grid grid-cols-6 gap-1.5"
-            role="img"
-            aria-label={`Level ${levelMeta.number} out of 6: ${levelMeta.label}`}
-          >
-            {Array.from({ length: 6 }, (_, stepIdx) => (
-              <span
-                key={stepIdx}
-                className={`h-1 rounded-xs transition-colors ${
-                  stepIdx < levelMeta.number ? 'bg-[#B89352]' : 'bg-[#ECE3D5]'
-                }`}
-              />
-            ))}
-          </div>
-
-          <div className="pt-1">
-            <label className="sr-only">Skill level for {skill.name}</label>
-            <select
-              value={skill.level}
-              onChange={(e) => {
-                const nextLevel = e.target.value as SkillLevel;
-                requestOwnerAction(() => void handleLevelChange(skill, nextLevel));
-              }}
-              className="w-full rounded-xl border border-[#D6CABB] bg-[#FBF8F3] px-3 py-2 text-xs text-[#2C1E16]"
-            >
-              {SKILL_LEVELS.map((lvl, idx) => (
-                <option key={lvl} value={lvl}>
-                  Level {idx + 1} — {lvl}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-      </article>
-    );
-  };
-
   const renderCategorizedTechnicalGroups = (pool: SkillItem[]) => {
     return (
       <div className="space-y-12">
         {TECHNICAL_GROUPS.map((group) => {
           const groupSkills = pool
             .filter((s) => resolveTechnicalGroup(s) === group.id)
-            .sort((a, b) => a.order - b.order);
+            .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
 
           if (groupSkills.length === 0) return null;
 
@@ -674,9 +866,19 @@ export const SkillsPage: React.FC = () => {
                 <p className="text-xs text-[#726155]">{group.subtitle}</p>
               </div>
 
-              <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                {groupSkills.map(renderTechnicalSkillCard)}
-              </div>
+              <SortableTechnicalGroupGrid
+                groupSkills={groupSkills}
+                isEditVerified={isEditVerified}
+                disabled={saving || deleting || reordering}
+                reordering={reordering}
+                onRequestVerify={handleRequestReorderVerify}
+                onReorder={handleReorderTechnicalGroup}
+                onEdit={(skill) => requestOwnerAction(() => openSkillModal(skill))}
+                onDelete={(skill) => requestOwnerAction(() => setDeleteTarget(skill))}
+                onLevelChange={(skill, nextLevel) =>
+                  requestOwnerAction(() => void handleLevelChange(skill, nextLevel))
+                }
+              />
             </div>
           );
         })}
@@ -778,20 +980,62 @@ export const SkillsPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
-          {softSkills.map((item) => {
+        <div
+          ref={softContainerRef}
+          data-sortable-container=""
+          className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5"
+        >
+          {softSkills.map((item, idx) => {
             const levelMeta = LEVEL_INFO[item.level] || LEVEL_INFO.Intermediate;
+            const isDragging = activeSoftId === item.id;
+            const isDropTarget = overSoftId === item.id;
+            const canShowHandle = softSkills.length > 1;
+            const handleProps = getSoftHandleProps(item, idx);
             return (
               <div
                 key={item.id}
-                className="rounded-2xl border border-[#E3DACD] bg-[#FFFDF9] p-6 flex flex-col justify-between gap-4 shadow-[0_4px_18px_rgba(44,30,22,0.025)] transition-all duration-200 hover:-translate-y-0.5 hover:border-[#B89352]/70"
+                {...getSoftItemProps(item.id)}
+                className={`relative rounded-2xl border p-6 flex flex-col justify-between gap-4 transition-all duration-200 ${
+                  isDragging
+                    ? 'border-dashed border-[#B89352] bg-[#FFFDF9] opacity-45 scale-[0.99] shadow-none'
+                    : isDropTarget
+                      ? 'border-[#B89352] bg-[#FBF8F3] ring-2 ring-[#B89352]/45 shadow-[0_12px_28px_rgba(44,30,22,0.1)]'
+                      : 'border-[#E3DACD] bg-[#FFFDF9] shadow-[0_4px_18px_rgba(44,30,22,0.025)] hover:-translate-y-0.5 hover:border-[#B89352]/70'
+                }`}
               >
+                {isDropTarget && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 z-10 rounded-full bg-[#B89352] px-2.5 py-0.5 text-[10px] font-semibold tracking-wide text-[#FFFDF9] shadow-xs"
+                  >
+                    Move here
+                  </span>
+                )}
                 <div className="space-y-2">
                   <div className="flex items-start justify-between gap-3">
                     <h3 className="font-display text-base font-semibold text-[#2C1E16]">
                       {item.name}
                     </h3>
                     <div className="flex items-center gap-1 shrink-0">
+                      {canShowHandle && (
+                        <button
+                          type="button"
+                          disabled={reordering}
+                          {...handleProps}
+                          onClick={!isEditVerified ? handleRequestReorderVerify : undefined}
+                          aria-label={`Reorder ${item.name}`}
+                          title={
+                            isEditVerified
+                              ? 'Drag to reorder (or use arrow keys)'
+                              : 'Verify owner access to reorder'
+                          }
+                          className={`p-1 rounded-lg text-[#8A786B] hover:text-[#2C1E16] hover:bg-[#F3EDE2] transition-colors touch-none select-none disabled:opacity-40 ${
+                            isEditVerified ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
+                          }`}
+                        >
+                          <GripVertical className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => requestOwnerAction(() => openSkillModal(item))}
@@ -859,6 +1103,7 @@ export const SkillsPage: React.FC = () => {
             );
           })}
         </div>
+        <SortableDragPreview label={activeSoftLabel} previewRef={softPreviewRef} />
       </section>
 
       {/* 4. Coding & Problem-Solving Profiles */}

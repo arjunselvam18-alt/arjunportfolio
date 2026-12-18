@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   BookOpen,
@@ -9,13 +9,16 @@ import {
   Edit3,
   GitBranch,
   Globe,
+  GripVertical,
   Lightbulb,
   Plus,
   Save,
   Trash2,
   X,
 } from 'lucide-react';
+import { SortableDragPreview } from '../components/SortableDragPreview';
 import { usePortfolio } from '../context/PortfolioContext';
+import { useSortableGrid } from '../hooks/useSortableGrid';
 import { LearningStatus, SkillItem } from '../types/portfolio';
 
 const LEARNING_CATEGORIES = [
@@ -79,15 +82,58 @@ const SubjectIcon: React.FC<{ icon?: string; name: string }> = ({ icon, name }) 
 };
 
 export const LearningPage: React.FC = () => {
-  const { skills, isEditVerified, requestOwnerAction, upsertSkill, removeSkill, showToast } =
-    usePortfolio();
+  const {
+    skills,
+    isEditVerified,
+    requestOwnerAction,
+    upsertSkill,
+    reorderSkills,
+    removeSkill,
+    showToast,
+  } = usePortfolio();
   const [editing, setEditing] = useState<SkillItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<SkillItem | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [reordering, setReordering] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const learningTopics = skills.filter((s) => s.category === 'learning');
+  const learningTopics = useMemo(
+    () =>
+      skills
+        .filter((s) => s.category === 'learning')
+        .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id)),
+    [skills],
+  );
+
+  const handleReorderTopics = useCallback(
+    async (nextTopics: SkillItem[]) => {
+      if (reordering) return;
+      setReordering(true);
+      try {
+        const updated = nextTopics.map((topic, idx) => ({
+          ...topic,
+          order: idx + 1,
+        }));
+        await reorderSkills(updated, 'Learning topics order saved.');
+      } catch {
+        // Error toast and state rollback are handled inside PortfolioContext
+      } finally {
+        setReordering(false);
+      }
+    },
+    [reorderSkills, reordering],
+  );
+
+  const getTopicLabel = useCallback((topic: SkillItem) => topic.name, []);
+
+  const { containerRef, previewRef, activeId, overId, activeLabel, getItemProps, getHandleProps } =
+    useSortableGrid({
+      items: learningTopics,
+      enabled: isEditVerified && !saving && !deleting && !reordering && learningTopics.length > 1,
+      getLabel: getTopicLabel,
+      onReorder: handleReorderTopics,
+    });
 
   useEffect(() => {
     if (!editing && !deleteTarget) return;
@@ -120,7 +166,7 @@ export const LearningPage: React.FC = () => {
         learningCategory: 'AI & Machine Learning',
         learningStatus: 'Currently Learning',
         icon: 'book',
-        order: skills.length + 1,
+        order: Math.max(0, ...learningTopics.map((s) => s.order)) + 1,
         isPublic: true,
       });
     }
@@ -217,14 +263,37 @@ export const LearningPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
+        <div
+          ref={containerRef}
+          data-sortable-container=""
+          className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6"
+        >
           {learningTopics.map((subject, idx) => {
             const topicStatus: LearningStatus = subject.learningStatus || 'Currently Learning';
+            const isDragging = activeId === subject.id;
+            const isDropTarget = overId === subject.id;
+            const canShowHandle = learningTopics.length > 1;
+            const handleProps = getHandleProps(subject, idx);
             return (
               <article
                 key={subject.id}
-                className="rounded-2xl border border-[#E3DACD] bg-[#FFFDF9] p-7 flex flex-col justify-between gap-6 shadow-[0_4px_20px_rgba(44,30,22,0.03)] transition-all duration-200 hover:-translate-y-0.5 hover:border-[#B89352]/70"
+                {...getItemProps(subject.id)}
+                className={`relative rounded-2xl border p-7 flex flex-col justify-between gap-6 transition-all duration-200 ${
+                  isDragging
+                    ? 'border-dashed border-[#B89352] bg-[#FFFDF9] opacity-45 scale-[0.99] shadow-none'
+                    : isDropTarget
+                      ? 'border-[#B89352] bg-[#FBF8F3] ring-2 ring-[#B89352]/45 shadow-[0_12px_28px_rgba(44,30,22,0.1)]'
+                      : 'border-[#E3DACD] bg-[#FFFDF9] shadow-[0_4px_20px_rgba(44,30,22,0.03)] hover:-translate-y-0.5 hover:border-[#B89352]/70'
+                }`}
               >
+                {isDropTarget && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 z-10 rounded-full bg-[#B89352] px-2.5 py-0.5 text-[10px] font-semibold tracking-wide text-[#FFFDF9] shadow-xs"
+                  >
+                    Move here
+                  </span>
+                )}
                 <div className="space-y-4">
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
@@ -244,6 +313,32 @@ export const LearningPage: React.FC = () => {
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
+                      {canShowHandle && (
+                        <button
+                          type="button"
+                          disabled={reordering}
+                          {...handleProps}
+                          onClick={
+                            !isEditVerified
+                              ? () =>
+                                  requestOwnerAction(() =>
+                                    showToast('Owner verified. Drag any topic handle to reorder.'),
+                                  )
+                              : undefined
+                          }
+                          aria-label={`Reorder ${subject.name}`}
+                          title={
+                            isEditVerified
+                              ? 'Drag to reorder (or use arrow keys)'
+                              : 'Verify owner access to reorder'
+                          }
+                          className={`p-1.5 rounded-lg text-[#8A786B] hover:text-[#2C1E16] hover:bg-[#F3EDE2] transition-colors touch-none select-none disabled:opacity-40 ${
+                            isEditVerified ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
+                          }`}
+                        >
+                          <GripVertical className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => requestOwnerAction(() => openEditor(subject))}
@@ -287,6 +382,7 @@ export const LearningPage: React.FC = () => {
             );
           })}
         </div>
+        <SortableDragPreview label={activeLabel} previewRef={previewRef} />
       </section>
 
       {/* Owner-Only Add/Edit Learning Modal */}

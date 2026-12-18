@@ -207,6 +207,7 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
     mime_type TEXT,
     size_bytes BIGINT CHECK (size_bytes IS NULL OR size_bytes >= 0),
     is_public BOOLEAN NOT NULL DEFAULT FALSE,
+    sort_order INTEGER,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (kind, id)
@@ -215,10 +216,14 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
     ADD COLUMN IF NOT EXISTS category TEXT`,
   `ALTER TABLE credentials
     ADD COLUMN IF NOT EXISTS blob_access TEXT NOT NULL DEFAULT 'private'`,
+  `ALTER TABLE credentials
+    ADD COLUMN IF NOT EXISTS sort_order INTEGER`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_credentials_kind_id
     ON credentials (kind, id)`,
   `CREATE INDEX IF NOT EXISTS idx_credentials_kind_created
     ON credentials (kind, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_credentials_kind_sort
+    ON credentials (kind, sort_order ASC NULLS LAST, created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_credentials_file_path
     ON credentials (file_path)
     WHERE file_path IS NOT NULL`,

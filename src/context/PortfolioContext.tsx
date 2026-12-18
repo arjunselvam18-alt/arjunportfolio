@@ -43,6 +43,7 @@ import {
   saveProjectItem,
   saveSemesterRecord,
   saveSkillItem,
+  saveSkillsOrder,
   seedInitialPortfolioToServer,
   submitContactMessage,
 } from '../services/portfolioService';
@@ -182,6 +183,7 @@ interface PortfolioContextValue {
   uploadProfilePhoto: (file: File) => Promise<void>;
   deleteProfilePhoto: () => Promise<void>;
   upsertSkill: (skill: SkillItem) => Promise<void>;
+  reorderSkills: (updatedSubset: SkillItem[], successMessage?: string) => Promise<void>;
   removeSkill: (id: string) => Promise<void>;
   updateCodingProfile: (cp: CodingProfile) => Promise<void>;
   upsertProject: (project: ProjectItem) => Promise<void>;
@@ -237,6 +239,10 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const profilePhotoObjectUrlRef = useRef<string | null>(null);
 
   const [skills, setSkills] = useState<SkillItem[]>(DEFAULT_SKILLS);
+  const skillsRef = useRef<SkillItem[]>(DEFAULT_SKILLS);
+  useEffect(() => {
+    skillsRef.current = skills;
+  }, [skills]);
   const [codingProfiles, setCodingProfiles] = useState<CodingProfile[]>(DEFAULT_CODING_PROFILES);
   const [projects, setProjects] = useState<ProjectItem[]>(DEFAULT_PROJECTS);
   const [education, setEducation] = useState<EducationProfile>(DEFAULT_EDUCATION);
@@ -256,7 +262,10 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
   const isAdmin = ownerEmail === OWNER_EMAIL && isEditVerified;
   const technicalSkills = useMemo(
-    () => skills.filter((s) => s.category === 'technical'),
+    () =>
+      skills
+        .filter((s) => s.category === 'technical')
+        .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id)),
     [skills],
   );
   const activePage: PageId =
@@ -712,9 +721,46 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const updated = exists
           ? prev.map((s) => (s.id === skill.id ? skill : s))
           : [...prev, skill];
-        return updated.sort((a, b) => a.order - b.order);
+        return updated.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
       });
       showToast(`Saved skill: ${skill.name}`);
+    },
+    [assertOwner, showToast],
+  );
+
+  const reorderSkills = useCallback(
+    async (updatedSubset: SkillItem[], successMessage = 'Order saved.') => {
+      assertOwner();
+      if (updatedSubset.length === 0) return;
+
+      const previousSkills = skillsRef.current;
+      const orderById = new Map(updatedSubset.map((item) => [item.id, item.order]));
+      const nextSkills = previousSkills
+        .map((item) => {
+          const nextOrder = orderById.get(item.id);
+          return nextOrder !== undefined ? { ...item, order: nextOrder } : item;
+        })
+        .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+
+      skillsRef.current = nextSkills;
+      setSkills(nextSkills);
+
+      try {
+        await saveSkillsOrder(
+          updatedSubset.map((skill) => ({
+            id: skill.id,
+            order: skill.order,
+            skill,
+          })),
+        );
+        showToast(successMessage);
+      } catch (err) {
+        skillsRef.current = previousSkills;
+        setSkills(previousSkills);
+        const msg = err instanceof Error && err.message ? err.message : 'Unable to save order.';
+        showToast(msg);
+        throw err;
+      }
     },
     [assertOwner, showToast],
   );
@@ -910,6 +956,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         uploadProfilePhoto,
         deleteProfilePhoto,
         upsertSkill,
+        reorderSkills,
         removeSkill,
         updateCodingProfile,
         upsertProject,

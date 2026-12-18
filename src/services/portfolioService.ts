@@ -236,7 +236,7 @@ export async function fetchPublicPortfolioData(_isOwner = true): Promise<Portfol
         existingCategoryNames.add(key);
       }
 
-      result.skills = mergedSkills.sort((a, b) => a.order - b.order);
+      result.skills = mergedSkills.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
     }
 
     if (Array.isArray(remote.codingProfiles) && remote.codingProfiles.length > 0) {
@@ -534,6 +534,21 @@ export async function saveSkillItem(skill: SkillItem): Promise<void> {
     body: JSON.stringify(skill),
   });
   await ensureOk(resp, 'Unable to save skill.');
+}
+
+export async function saveSkillsOrder(
+  items: Array<{ id: string; order: number; skill: SkillItem }>,
+): Promise<void> {
+  const authHeaders = getOwnerAuthHeaders();
+  const resp = await fetch('/api/portfolio/skills/reorder', {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify({ items }),
+  });
+  await ensureOk(resp, 'Unable to save updated order.');
 }
 
 export async function deleteSkillItem(skillId: string): Promise<void> {

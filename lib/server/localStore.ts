@@ -104,6 +104,7 @@ export interface StoredCredentialItem {
   mimeType?: string;
   sizeBytes?: number;
   isPublic: boolean;
+  sortOrder?: number;
   createdAt: string;
   updatedAt: string;
 }

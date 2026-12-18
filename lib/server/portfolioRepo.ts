@@ -116,6 +116,78 @@ function sanitizeCredentialForClient(item: StoredCredentialItem): StoredCredenti
   return rest;
 }
 
+const VALID_REORDER_ID_RE = /^[a-zA-Z0-9_-]{1,100}$/;
+const MAX_REORDER_ITEMS = 500;
+
+function compareSkillsByOrder(a: Record<string, unknown>, b: Record<string, unknown>): number {
+  const orderDiff = Number(a.order ?? 0) - Number(b.order ?? 0);
+  if (Number.isFinite(orderDiff) && orderDiff !== 0) return orderDiff;
+  return String(a.id || '').localeCompare(String(b.id || ''));
+}
+
+function compareCredentialsByOrder(a: StoredCredentialItem, b: StoredCredentialItem): number {
+  const aHas = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder);
+  const bHas = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder);
+  if (aHas && bHas && a.sortOrder !== b.sortOrder) {
+    return (a.sortOrder as number) - (b.sortOrder as number);
+  }
+  if (aHas !== bHas) return aHas ? -1 : 1;
+  const timeDiff = Date.parse(b.createdAt || '') - Date.parse(a.createdAt || '');
+  if (Number.isFinite(timeDiff) && timeDiff !== 0) return timeDiff;
+  return String(a.id || '').localeCompare(String(b.id || ''));
+}
+
+function isUndefinedColumnError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: string }).code;
+  if (code === '42703') return true;
+  const msg = String((err as { message?: string }).message || '');
+  return /column\s+"?sort_order"?\s+does not exist/i.test(msg);
+}
+
+let credentialsSortColUrl: string | null = null;
+let credentialsSortColPromise: Promise<boolean> | null = null;
+
+async function ensureCredentialsSortOrderColumn(): Promise<boolean> {
+  if (!isDatabaseConfigured()) return false;
+  const dbUrl = (process.env.DATABASE_URL || '').trim();
+  if (credentialsSortColPromise && credentialsSortColUrl === dbUrl) {
+    return credentialsSortColPromise;
+  }
+
+  credentialsSortColUrl = dbUrl;
+  const sql = getDb();
+  credentialsSortColPromise = (async () => {
+    try {
+      await sql`SELECT sort_order FROM credentials LIMIT 0`;
+      return true;
+    } catch (err) {
+      if (!isUndefinedColumnError(err)) {
+        throw err;
+      }
+    }
+
+    try {
+      await sql.query('ALTER TABLE credentials ADD COLUMN IF NOT EXISTS sort_order INTEGER');
+      await sql.query(
+        'CREATE INDEX IF NOT EXISTS idx_credentials_kind_sort ON credentials (kind, sort_order ASC NULLS LAST, created_at DESC)',
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  })().catch((err) => {
+    credentialsSortColPromise = null;
+    throw err;
+  });
+
+  const ok = await credentialsSortColPromise;
+  if (!ok) {
+    credentialsSortColPromise = null;
+  }
+  return ok;
+}
+
 async function markPortfolioInitialized(): Promise<void> {
   if (!isDatabaseConfigured()) {
     const s = loadLocalStoreSync();
@@ -315,7 +387,7 @@ export async function getPortfolioSnapshot(isOwner: boolean): Promise<PortfolioS
       {
         hasRemoteData: isInitialized,
         profile: s.profile,
-        skills: s.skills,
+        skills: Array.isArray(s.skills) ? [...s.skills].sort(compareSkillsByOrder) : s.skills,
         codingProfiles: s.codingProfiles,
         projects: s.projects,
         education: s.education,
@@ -324,7 +396,11 @@ export async function getPortfolioSnapshot(isOwner: boolean): Promise<PortfolioS
         resume: s.resume,
         profilePhoto: s.profilePhoto,
         marksheets: s.marksheets,
-        credentials: s.credentials,
+        credentials: {
+          certificates: [...(s.credentials.certificates || [])].sort(compareCredentialsByOrder),
+          achievements: [...(s.credentials.achievements || [])].sort(compareCredentialsByOrder),
+          workshops: [...(s.credentials.workshops || [])].sort(compareCredentialsByOrder),
+        },
       },
       isOwner,
     );
@@ -352,7 +428,16 @@ export async function getPortfolioSnapshot(isOwner: boolean): Promise<PortfolioS
     sql`SELECT * FROM semesters ORDER BY semester_number ASC`,
     sql`SELECT * FROM highlights WHERE id = 'main' LIMIT 1`,
     sql`SELECT * FROM portfolio_documents`,
-    sql`SELECT * FROM credentials ORDER BY created_at DESC`,
+    sql`SELECT * FROM credentials ORDER BY sort_order ASC NULLS LAST, created_at DESC, id ASC`.catch(
+      async (err: unknown) => {
+        if (!isUndefinedColumnError(err)) throw err;
+        const added = await ensureCredentialsSortOrderColumn().catch(() => false);
+        if (added) {
+          return sql`SELECT * FROM credentials ORDER BY sort_order ASC NULLS LAST, created_at DESC, id ASC`;
+        }
+        return sql`SELECT * FROM credentials ORDER BY created_at DESC`;
+      },
+    ),
   ]);
 
   const metaRow = (metaRows as Array<{ initialized?: boolean }>)[0];
@@ -569,6 +654,11 @@ export async function getPortfolioSnapshot(isOwner: boolean): Promise<PortfolioS
         ? { sizeBytes: Number(r.size_bytes) }
         : {}),
       isPublic,
+      ...(r.sort_order !== null &&
+      r.sort_order !== undefined &&
+      Number.isFinite(Number(r.sort_order))
+        ? { sortOrder: Number(r.sort_order) }
+        : {}),
       createdAt: toIso(r.created_at),
       updatedAt: toIso(r.updated_at),
     };
@@ -844,6 +934,154 @@ export async function upsertSkill(
 
   await markPortfolioInitialized();
   return nextSkill;
+}
+
+export async function reorderSkills(
+  rawItems: unknown,
+): Promise<{ updated: number } | { error: string }> {
+  if (!Array.isArray(rawItems) || rawItems.length === 0) {
+    return { error: 'A non-empty list of skill positions is required.' };
+  }
+  if (rawItems.length > MAX_REORDER_ITEMS) {
+    return { error: `Cannot reorder more than ${MAX_REORDER_ITEMS} skills at once.` };
+  }
+
+  const seen = new Set<string>();
+  const normalized: Array<{
+    id: string;
+    order: number;
+    fallbackSkill: Record<string, unknown> | null;
+  }> = [];
+
+  for (const rawEntry of rawItems) {
+    if (!rawEntry || typeof rawEntry !== 'object') {
+      return { error: 'Invalid skill reorder entry.' };
+    }
+    const entry = rawEntry as Record<string, unknown>;
+    const rawId = typeof entry.id === 'string' ? entry.id.trim() : '';
+    if (!VALID_REORDER_ID_RE.test(rawId)) {
+      return { error: 'Each reordered skill must include a valid id.' };
+    }
+    if (seen.has(rawId)) {
+      return { error: 'Duplicate skill id in reorder request.' };
+    }
+    seen.add(rawId);
+
+    const orderNum = Number(entry.order);
+    if (!Number.isFinite(orderNum)) {
+      return { error: 'Each reordered skill must include a numeric order.' };
+    }
+    const order = Math.max(0, Math.min(500, Math.floor(orderNum)));
+
+    let fallbackSkill: Record<string, unknown> | null = null;
+    if (entry.skill && typeof entry.skill === 'object') {
+      const candidate = sanitizeSkillInput(rawId, {
+        ...(entry.skill as Record<string, unknown>),
+        order,
+      });
+      if (String(candidate.name || '').trim()) {
+        fallbackSkill = candidate;
+      }
+    }
+
+    normalized.push({ id: rawId, order, fallbackSkill });
+  }
+
+  let updated = 0;
+
+  if (!isDatabaseConfigured()) {
+    const s = loadLocalStoreSync();
+    const list = Array.isArray(s.skills) ? [...s.skills] : [];
+
+    for (const item of normalized) {
+      let idx = list.findIndex((existing) => String(existing.id || '') === item.id);
+      if (idx === -1 && item.fallbackSkill) {
+        const targetCategory = String(item.fallbackSkill.category || '');
+        const targetName = String(item.fallbackSkill.name || '').trim().toLowerCase();
+        idx = list.findIndex(
+          (existing) =>
+            String(existing.category || '') === targetCategory &&
+            String(existing.name || '').trim().toLowerCase() === targetName,
+        );
+      }
+
+      if (idx !== -1) {
+        list[idx] = { ...list[idx], order: item.order };
+        updated += 1;
+      } else if (item.fallbackSkill) {
+        list.push({ ...item.fallbackSkill, order: item.order });
+        updated += 1;
+      }
+    }
+
+    list.sort(compareSkillsByOrder);
+    await persistLocalStore({ ...s, initialized: true, skills: list });
+    return { updated };
+  }
+
+  const sql = getDb();
+  for (const item of normalized) {
+    const updatedById = (await sql`
+      UPDATE skills
+      SET sort_order = ${item.order}, updated_at = NOW()
+      WHERE id = ${item.id}
+      RETURNING id
+    `) as Array<{ id: string }>;
+
+    if (updatedById.length > 0) {
+      updated += 1;
+      continue;
+    }
+
+    if (!item.fallbackSkill) {
+      continue;
+    }
+
+    const fb = item.fallbackSkill;
+    const matchedByName = (await sql`
+      SELECT id FROM skills
+      WHERE category = ${fb.category}
+        AND LOWER(BTRIM(name)) = LOWER(BTRIM(${fb.name}))
+      LIMIT 1
+    `) as Array<{ id: string }>;
+
+    if (matchedByName[0]?.id) {
+      await sql`
+        UPDATE skills
+        SET sort_order = ${item.order}, updated_at = NOW()
+        WHERE id = ${String(matchedByName[0].id)}
+      `;
+      updated += 1;
+      continue;
+    }
+
+    await sql`
+      INSERT INTO skills (
+        id, name, category, sub_group, level, description, learning_category,
+        learning_status, icon, sort_order, is_public, updated_at
+      ) VALUES (
+        ${item.id},
+        ${fb.name},
+        ${fb.category},
+        ${fb.subGroup ?? null},
+        ${fb.level},
+        ${fb.description},
+        ${fb.learningCategory ?? null},
+        ${fb.learningStatus ?? null},
+        ${fb.icon ?? null},
+        ${item.order},
+        ${Boolean(fb.isPublic)},
+        NOW()
+      )
+      ON CONFLICT (id) DO UPDATE SET
+        sort_order = EXCLUDED.sort_order,
+        updated_at = NOW()
+    `;
+    updated += 1;
+  }
+
+  await markPortfolioInitialized();
+  return { updated };
 }
 
 export async function deleteSkillById(rawId: string): Promise<void> {
@@ -1931,6 +2169,11 @@ export async function upsertCredentialItem(
         mimeType: r.mime_type ? String(r.mime_type) : undefined,
         sizeBytes: r.size_bytes !== null && r.size_bytes !== undefined ? Number(r.size_bytes) : undefined,
         isPublic: existingPublic,
+        ...(r.sort_order !== null &&
+        r.sort_order !== undefined &&
+        Number.isFinite(Number(r.sort_order))
+          ? { sortOrder: Number(r.sort_order) }
+          : {}),
         createdAt: toIso(r.created_at),
         updatedAt: toIso(r.updated_at),
       };
@@ -2044,6 +2287,46 @@ export async function upsertCredentialItem(
 
   const createdAtIso = safeTimestampInput(body.createdAt, existing?.createdAt || now);
 
+  const explicitSortOrder =
+    typeof body.sortOrder === 'number' && Number.isFinite(body.sortOrder)
+      ? Math.max(-100000, Math.min(100000, Math.floor(body.sortOrder)))
+      : undefined;
+  let nextSortOrder: number | undefined =
+    explicitSortOrder !== undefined ? explicitSortOrder : existing?.sortOrder;
+
+  let hasSortOrderColumn = false;
+  if (!isDatabaseConfigured()) {
+    if (!existing && nextSortOrder === undefined) {
+      const s = loadLocalStoreSync();
+      const bucketKey =
+        kind === 'certificate'
+          ? 'certificates'
+          : kind === 'achievement'
+            ? 'achievements'
+            : 'workshops';
+      const existingOrders = s.credentials[bucketKey]
+        .map((item) => item.sortOrder)
+        .filter((val): val is number => typeof val === 'number' && Number.isFinite(val));
+      if (existingOrders.length > 0) {
+        nextSortOrder = Math.min(...existingOrders) - 1;
+      }
+    }
+  } else {
+    hasSortOrderColumn = await ensureCredentialsSortOrderColumn().catch(() => false);
+    if (hasSortOrderColumn && !existing && nextSortOrder === undefined) {
+      const sql = getDb();
+      const minRows = (await sql`
+        SELECT MIN(sort_order) AS min_order
+        FROM credentials
+        WHERE kind = ${kind} AND sort_order IS NOT NULL
+      `) as Array<{ min_order: number | string | null }>;
+      const rawMin = minRows[0]?.min_order;
+      if (rawMin !== null && rawMin !== undefined && Number.isFinite(Number(rawMin))) {
+        nextSortOrder = Number(rawMin) - 1;
+      }
+    }
+  }
+
   const nextItem: StoredCredentialItem = {
     id,
     kind,
@@ -2068,6 +2351,7 @@ export async function upsertCredentialItem(
         }
       : {}),
     isPublic,
+    ...(nextSortOrder !== undefined ? { sortOrder: nextSortOrder } : {}),
     createdAt: existing?.createdAt || createdAtIso,
     updatedAt: now,
   };
@@ -2090,9 +2374,61 @@ export async function upsertCredentialItem(
         ...s,
         credentials: {
           ...s.credentials,
-          [bucketKey]: nextList,
+          [bucketKey]: nextList.sort(compareCredentialsByOrder),
         },
       });
+    } else if (hasSortOrderColumn) {
+      const sql = getDb();
+      await sql`
+        INSERT INTO credentials (
+          id, kind, title, organization, date_label, category, entry_type, result, description,
+          skills, credential_id, credential_url, blob_url, blob_access, file_path, file_name,
+          mime_type, size_bytes, is_public, sort_order, created_at, updated_at
+        ) VALUES (
+          ${id},
+          ${kind},
+          ${nextItem.title},
+          ${nextItem.organization},
+          ${nextItem.dateLabel},
+          ${nextItem.category ?? null},
+          ${nextItem.entryType ?? null},
+          ${nextItem.result},
+          ${nextItem.description},
+          ${JSON.stringify(nextItem.skills)}::jsonb,
+          ${nextItem.credentialId},
+          ${nextItem.credentialUrl},
+          ${nextBlobUrl ?? null},
+          ${nextBlobAccess ?? targetAccess},
+          ${nextFilePath ?? null},
+          ${nextFileName ?? null},
+          ${nextMimeType ?? null},
+          ${nextSizeBytes ?? null},
+          ${nextItem.isPublic},
+          ${nextSortOrder ?? null},
+          ${nextItem.createdAt}::timestamptz,
+          NOW()
+        )
+        ON CONFLICT (kind, id) DO UPDATE SET
+          title = EXCLUDED.title,
+          organization = EXCLUDED.organization,
+          date_label = EXCLUDED.date_label,
+          category = EXCLUDED.category,
+          entry_type = EXCLUDED.entry_type,
+          result = EXCLUDED.result,
+          description = EXCLUDED.description,
+          skills = EXCLUDED.skills,
+          credential_id = EXCLUDED.credential_id,
+          credential_url = EXCLUDED.credential_url,
+          blob_url = EXCLUDED.blob_url,
+          blob_access = EXCLUDED.blob_access,
+          file_path = EXCLUDED.file_path,
+          file_name = EXCLUDED.file_name,
+          mime_type = EXCLUDED.mime_type,
+          size_bytes = EXCLUDED.size_bytes,
+          is_public = EXCLUDED.is_public,
+          sort_order = EXCLUDED.sort_order,
+          updated_at = NOW()
+      `;
     } else {
       const sql = getDb();
       await sql`
@@ -2159,6 +2495,96 @@ export async function upsertCredentialItem(
   }
 
   return sanitizeCredentialForClient(nextItem);
+}
+
+export async function reorderCredentials(
+  kind: 'certificate' | 'achievement' | 'workshop',
+  rawOrderedIds: unknown,
+): Promise<{ updated: number } | { error: string; status?: number }> {
+  if (!Array.isArray(rawOrderedIds) || rawOrderedIds.length === 0) {
+    return { error: 'A non-empty ordered list of credential IDs is required.', status: 400 };
+  }
+  if (rawOrderedIds.length > MAX_REORDER_ITEMS) {
+    return { error: `Cannot reorder more than ${MAX_REORDER_ITEMS} items at once.`, status: 400 };
+  }
+
+  const seen = new Set<string>();
+  const orderedIds: string[] = [];
+  for (const rawId of rawOrderedIds) {
+    const id = typeof rawId === 'string' ? rawId.trim() : '';
+    if (!VALID_REORDER_ID_RE.test(id)) {
+      return { error: 'Each credential ID must be valid.', status: 400 };
+    }
+    if (seen.has(id)) {
+      return { error: 'Duplicate credential ID in reorder request.', status: 400 };
+    }
+    seen.add(id);
+    orderedIds.push(id);
+  }
+
+  const orderMap = new Map(orderedIds.map((id, index) => [id, index]));
+
+  if (!isDatabaseConfigured()) {
+    const s = loadLocalStoreSync();
+    const bucketKey =
+      kind === 'certificate'
+        ? 'certificates'
+        : kind === 'achievement'
+          ? 'achievements'
+          : 'workshops';
+    const currentList = [...(s.credentials[bucketKey] || [])].sort(compareCredentialsByOrder);
+    let updated = 0;
+    let tailOffset = orderedIds.length;
+
+    const nextList = currentList.map((item) => {
+      const assigned = orderMap.get(item.id);
+      if (assigned !== undefined) {
+        updated += 1;
+        return { ...item, sortOrder: assigned };
+      }
+      if (typeof item.sortOrder === 'number' && Number.isFinite(item.sortOrder)) {
+        const nextTail = tailOffset;
+        tailOffset += 1;
+        return { ...item, sortOrder: nextTail };
+      }
+      return item;
+    });
+
+    nextList.sort(compareCredentialsByOrder);
+    await persistLocalStore({
+      ...s,
+      credentials: {
+        ...s.credentials,
+        [bucketKey]: nextList,
+      },
+    });
+    return { updated };
+  }
+
+  const hasSortOrderColumn = await ensureCredentialsSortOrderColumn();
+  if (!hasSortOrderColumn) {
+    return {
+      error: 'Ordering column is not available yet. Please apply lib/server/schema.sql first.',
+      status: 503,
+    };
+  }
+
+  const sql = getDb();
+  let updated = 0;
+  for (let index = 0; index < orderedIds.length; index += 1) {
+    const id = orderedIds[index];
+    const rows = (await sql`
+      UPDATE credentials
+      SET sort_order = ${index}, updated_at = NOW()
+      WHERE kind = ${kind} AND id = ${id}
+      RETURNING id
+    `) as Array<{ id: string }>;
+    if (rows.length > 0) {
+      updated += 1;
+    }
+  }
+
+  return { updated };
 }
 
 export async function deleteCredentialItem(
