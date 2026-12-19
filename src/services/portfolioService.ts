@@ -260,11 +260,15 @@ export async function fetchPublicPortfolioData(_isOwner = true): Promise<Portfol
         mappedProfiles.push({ ...defaultCodeChef });
       }
 
-      result.codingProfiles = mappedProfiles.sort((a, b) => a.order - b.order);
+      result.codingProfiles = mappedProfiles.sort(
+        (a, b) => a.order - b.order || a.id.localeCompare(b.id),
+      );
     }
 
     if (Array.isArray(remote.projects) && (remote.projects.length > 0 || hasRemoteData)) {
-      result.projects = remote.projects.map(normalizeProject).sort((a, b) => a.order - b.order);
+      result.projects = remote.projects
+        .map(normalizeProject)
+        .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
     }
 
     if (remote.education) {
@@ -573,6 +577,21 @@ export async function saveCodingProfile(profile: CodingProfile): Promise<void> {
   await ensureOk(resp, 'Unable to save coding profile.');
 }
 
+export async function saveCodingProfilesOrder(
+  items: Array<{ id: string; order: number; codingProfile: CodingProfile }>,
+): Promise<void> {
+  const authHeaders = getOwnerAuthHeaders();
+  const resp = await fetch('/api/portfolio/coding-profiles/reorder', {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify({ items }),
+  });
+  await ensureOk(resp, 'Unable to save coding profile order.');
+}
+
 export async function saveProjectItem(project: ProjectItem): Promise<void> {
   const authHeaders = getOwnerAuthHeaders();
   const resp = await fetch(`/api/portfolio/projects/${encodeURIComponent(project.id)}`, {
@@ -584,6 +603,21 @@ export async function saveProjectItem(project: ProjectItem): Promise<void> {
     body: JSON.stringify(project),
   });
   await ensureOk(resp, 'Unable to save project.');
+}
+
+export async function saveProjectsOrder(
+  items: Array<{ id: string; order: number; project: ProjectItem }>,
+): Promise<void> {
+  const authHeaders = getOwnerAuthHeaders();
+  const resp = await fetch('/api/portfolio/projects/reorder', {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify({ items }),
+  });
+  await ensureOk(resp, 'Unable to save project order.');
 }
 
 export async function deleteProjectItem(projectId: string): Promise<void> {

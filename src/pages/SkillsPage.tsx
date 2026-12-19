@@ -9,6 +9,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { motion } from 'motion/react';
 import { SortableDragPreview } from '../components/SortableDragPreview';
 import { usePortfolio } from '../context/PortfolioContext';
 import { useSortableGrid } from '../hooks/useSortableGrid';
@@ -470,10 +471,12 @@ const SortableTechnicalGroupGrid: React.FC<SortableTechnicalGroupGridProps> = ({
           const handleProps = getHandleProps(skill, idx);
 
           return (
-            <article
+            <motion.article
               key={skill.id}
+              layout="position"
+              transition={{ layout: { duration: 0.22, ease: [0.16, 1, 0.3, 1] } }}
               {...getItemProps(skill.id)}
-              className={`relative rounded-2xl border p-6 flex flex-col justify-between gap-5 transition-all duration-200 ${
+              className={`relative rounded-2xl border p-6 flex flex-col justify-between gap-5 transition-[border-color,background-color,box-shadow,opacity] duration-200 ${
                 isDragging
                   ? 'border-dashed border-[#B89352] bg-[#FFFDF9] opacity-45 scale-[0.99] shadow-none'
                   : isDropTarget
@@ -587,7 +590,7 @@ const SortableTechnicalGroupGrid: React.FC<SortableTechnicalGroupGridProps> = ({
                   </select>
                 </div>
               </div>
-            </article>
+            </motion.article>
           );
         })}
       </div>
@@ -608,6 +611,7 @@ export const SkillsPage: React.FC = () => {
     reorderSkills,
     removeSkill,
     updateCodingProfile,
+    reorderCodingProfiles,
     showToast,
   } = usePortfolio();
 
@@ -640,6 +644,10 @@ export const SkillsPage: React.FC = () => {
         .filter((s) => s.category === 'soft')
         .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id)),
     [skills],
+  );
+  const sortedCodingProfiles = useMemo(
+    () => [...codingProfiles].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id)),
+    [codingProfiles],
   );
 
   const handleRequestReorderVerify = useCallback(() => {
@@ -711,6 +719,48 @@ export const SkillsPage: React.FC = () => {
     enabled: isEditVerified && !saving && !deleting && !reordering && softSkills.length > 1,
     getLabel: getSoftSkillLabel,
     onReorder: handleReorderSoftSkills,
+  });
+
+  const handleRequestCodingProfileReorderVerify = useCallback(() => {
+    requestOwnerAction(() =>
+      showToast('Owner verified. Drag any coding profile handle to reorder.'),
+    );
+  }, [requestOwnerAction, showToast]);
+
+  const handleReorderCodingProfiles = useCallback(
+    async (nextProfiles: CodingProfile[]) => {
+      if (reordering) return;
+      setReordering(true);
+      try {
+        const updatedProfiles = nextProfiles.map((item, idx) => ({
+          ...item,
+          order: idx + 1,
+        }));
+        await reorderCodingProfiles(updatedProfiles, 'Coding profile order saved.');
+      } catch {
+        // Error toast and rollback handled by PortfolioContext
+      } finally {
+        setReordering(false);
+      }
+    },
+    [reorderCodingProfiles, reordering],
+  );
+
+  const getCodingProfileLabel = useCallback((cp: CodingProfile) => cp.platform, []);
+  const {
+    containerRef: cpContainerRef,
+    previewRef: cpPreviewRef,
+    activeId: activeCpId,
+    overId: overCpId,
+    activeLabel: activeCpLabel,
+    getItemProps: getCpItemProps,
+    getHandleProps: getCpHandleProps,
+  } = useSortableGrid({
+    items: sortedCodingProfiles,
+    enabled:
+      isEditVerified && !saving && !deleting && !reordering && sortedCodingProfiles.length > 1,
+    getLabel: getCodingProfileLabel,
+    onReorder: handleReorderCodingProfiles,
   });
 
   useEffect(() => {
@@ -992,10 +1042,12 @@ export const SkillsPage: React.FC = () => {
             const canShowHandle = softSkills.length > 1;
             const handleProps = getSoftHandleProps(item, idx);
             return (
-              <div
+              <motion.div
                 key={item.id}
+                layout="position"
+                transition={{ layout: { duration: 0.22, ease: [0.16, 1, 0.3, 1] } }}
                 {...getSoftItemProps(item.id)}
-                className={`relative rounded-2xl border p-6 flex flex-col justify-between gap-4 transition-all duration-200 ${
+                className={`relative rounded-2xl border p-6 flex flex-col justify-between gap-4 transition-[border-color,background-color,box-shadow,opacity] duration-200 ${
                   isDragging
                     ? 'border-dashed border-[#B89352] bg-[#FFFDF9] opacity-45 scale-[0.99] shadow-none'
                     : isDropTarget
@@ -1099,7 +1151,7 @@ export const SkillsPage: React.FC = () => {
                     ))}
                   </select>
                 </div>
-              </div>
+              </motion.div>
             );
           })}
         </div>
@@ -1117,17 +1169,42 @@ export const SkillsPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
-          {codingProfiles.map((cp) => {
+        <div
+          ref={cpContainerRef}
+          data-sortable-container=""
+          className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5"
+        >
+          {sortedCodingProfiles.map((cp, idx) => {
             const verified = VERIFIED_CODING_PROFILES[cp.platform];
             const displayUsername = cp.username || verified?.username || '';
             const targetUrl = cp.profileUrl || verified?.url || '';
+            const isDragging = activeCpId === cp.id;
+            const isDropTarget = overCpId === cp.id;
+            const canShowHandle = sortedCodingProfiles.length > 1;
+            const handleProps = getCpHandleProps(cp, idx);
 
             return (
-              <div
+              <motion.div
                 key={cp.id}
-                className="h-full rounded-2xl border border-[#E3DACD] bg-[#FFFDF9] p-5 flex flex-col justify-between gap-5 shadow-[0_4px_16px_rgba(44,30,22,0.025)] transition-all duration-200 hover:-translate-y-0.5 hover:border-[#B89352]/70"
+                layout="position"
+                transition={{ layout: { duration: 0.22, ease: [0.16, 1, 0.3, 1] } }}
+                {...getCpItemProps(cp.id)}
+                className={`relative h-full rounded-2xl border p-5 flex flex-col justify-between gap-5 transition-[border-color,background-color,box-shadow,opacity] duration-200 ${
+                  isDragging
+                    ? 'border-dashed border-[#B89352] bg-[#FFFDF9] opacity-45 scale-[0.99] shadow-none'
+                    : isDropTarget
+                      ? 'border-[#B89352] bg-[#FBF8F3] ring-2 ring-[#B89352]/45 shadow-[0_12px_28px_rgba(44,30,22,0.1)]'
+                      : 'border-[#E3DACD] bg-[#FFFDF9] shadow-[0_4px_16px_rgba(44,30,22,0.025)] hover:-translate-y-0.5 hover:border-[#B89352]/70'
+                }`}
               >
+                {isDropTarget && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 z-10 rounded-full bg-[#B89352] px-2.5 py-0.5 text-[10px] font-semibold tracking-wide text-[#FFFDF9] shadow-xs"
+                  >
+                    Move here
+                  </span>
+                )}
                 <div className="space-y-3.5">
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
@@ -1139,23 +1216,44 @@ export const SkillsPage: React.FC = () => {
                       </h3>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() =>
-                        requestOwnerAction(() => {
-                          setFormError(null);
-                          setEditingCp({
-                            ...cp,
-                            username: displayUsername,
-                            profileUrl: targetUrl,
-                          });
-                        })
-                      }
-                      aria-label={`Edit ${cp.platform} profile`}
-                      className="p-1.5 text-[#8A786B] hover:text-[#2C1E16] transition-colors shrink-0"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {canShowHandle && (
+                        <button
+                          type="button"
+                          disabled={reordering}
+                          {...handleProps}
+                          onClick={!isEditVerified ? handleRequestCodingProfileReorderVerify : undefined}
+                          aria-label={`Reorder ${cp.platform} profile`}
+                          title={
+                            isEditVerified
+                              ? 'Drag to reorder (or use arrow keys)'
+                              : 'Verify owner access to reorder'
+                          }
+                          className={`p-1 rounded-lg text-[#8A786B] hover:text-[#2C1E16] hover:bg-[#F3EDE2] transition-colors touch-none select-none disabled:opacity-40 ${
+                            isEditVerified ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
+                          }`}
+                        >
+                          <GripVertical className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          requestOwnerAction(() => {
+                            setFormError(null);
+                            setEditingCp({
+                              ...cp,
+                              username: displayUsername,
+                              profileUrl: targetUrl,
+                            });
+                          })
+                        }
+                        aria-label={`Edit ${cp.platform} profile`}
+                        className="p-1.5 text-[#8A786B] hover:text-[#2C1E16] transition-colors shrink-0"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
 
                   <div className="border-t border-[#E3DACD] pt-3 text-xs space-y-1">
@@ -1175,10 +1273,11 @@ export const SkillsPage: React.FC = () => {
                   View Profile
                   <ExternalLink className="w-3.5 h-3.5 text-[#8F6D36]" />
                 </a>
-              </div>
+              </motion.div>
             );
           })}
         </div>
+        <SortableDragPreview label={activeCpLabel} previewRef={cpPreviewRef} />
       </section>
 
       {/* 5. Separate GitHub Profile Section */}

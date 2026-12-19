@@ -38,9 +38,11 @@ import {
   fetchPublicPortfolioData,
   migrateLocalDocumentsToServer,
   saveCodingProfile,
+  saveCodingProfilesOrder,
   saveEducationProfile,
   savePortfolioProfile,
   saveProjectItem,
+  saveProjectsOrder,
   saveSemesterRecord,
   saveSkillItem,
   saveSkillsOrder,
@@ -186,7 +188,9 @@ interface PortfolioContextValue {
   reorderSkills: (updatedSubset: SkillItem[], successMessage?: string) => Promise<void>;
   removeSkill: (id: string) => Promise<void>;
   updateCodingProfile: (cp: CodingProfile) => Promise<void>;
+  reorderCodingProfiles: (updated: CodingProfile[], successMessage?: string) => Promise<void>;
   upsertProject: (project: ProjectItem) => Promise<void>;
+  reorderProjects: (updated: ProjectItem[], successMessage?: string) => Promise<void>;
   removeProject: (id: string) => Promise<void>;
   updateEducation: (edu: EducationProfile) => Promise<void>;
   updateSemester: (sem: SemesterRecord) => Promise<void>;
@@ -244,7 +248,15 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     skillsRef.current = skills;
   }, [skills]);
   const [codingProfiles, setCodingProfiles] = useState<CodingProfile[]>(DEFAULT_CODING_PROFILES);
+  const codingProfilesRef = useRef<CodingProfile[]>(DEFAULT_CODING_PROFILES);
+  useEffect(() => {
+    codingProfilesRef.current = codingProfiles;
+  }, [codingProfiles]);
   const [projects, setProjects] = useState<ProjectItem[]>(DEFAULT_PROJECTS);
+  const projectsRef = useRef<ProjectItem[]>(DEFAULT_PROJECTS);
+  useEffect(() => {
+    projectsRef.current = projects;
+  }, [projects]);
   const [education, setEducation] = useState<EducationProfile>(DEFAULT_EDUCATION);
   const [semesters, setSemesters] = useState<SemesterRecord[]>(DEFAULT_SEMESTERS);
   const [certificates, setCertificates] = useState<CertificateItem[]>(DEFAULT_CERTIFICATES);
@@ -780,9 +792,46 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       assertOwner();
       await saveCodingProfile(cp);
       setCodingProfiles((prev) =>
-        prev.map((item) => (item.id === cp.id ? cp : item)).sort((a, b) => a.order - b.order),
+        prev
+          .map((item) => (item.id === cp.id ? cp : item))
+          .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id)),
       );
       showToast(`Updated ${cp.platform} profile.`);
+    },
+    [assertOwner, showToast],
+  );
+
+  const reorderCodingProfiles = useCallback(
+    async (updated: CodingProfile[], successMessage = 'Coding profile order saved.') => {
+      assertOwner();
+      if (updated.length === 0) return;
+
+      const previousProfiles = codingProfilesRef.current;
+      const updatesById = new Map(updated.map((item) => [item.id, item]));
+      const nextProfiles = previousProfiles
+        .map((item) => updatesById.get(item.id) ?? item)
+        .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+
+      codingProfilesRef.current = nextProfiles;
+      setCodingProfiles(nextProfiles);
+
+      try {
+        await saveCodingProfilesOrder(
+          updated.map((codingProfile) => ({
+            id: codingProfile.id,
+            order: codingProfile.order,
+            codingProfile,
+          })),
+        );
+        showToast(successMessage);
+      } catch (err) {
+        codingProfilesRef.current = previousProfiles;
+        setCodingProfiles(previousProfiles);
+        const msg =
+          err instanceof Error && err.message ? err.message : 'Unable to save coding profile order.';
+        showToast(msg);
+        throw err;
+      }
     },
     [assertOwner, showToast],
   );
@@ -796,9 +845,44 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const updated = exists
           ? prev.map((p) => (p.id === project.id ? project : p))
           : [...prev, project];
-        return updated.sort((a, b) => a.order - b.order);
+        return updated.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
       });
       showToast(`Saved project: ${project.title}`);
+    },
+    [assertOwner, showToast],
+  );
+
+  const reorderProjects = useCallback(
+    async (updated: ProjectItem[], successMessage = 'Project order saved.') => {
+      assertOwner();
+      if (updated.length === 0) return;
+
+      const previousProjects = projectsRef.current;
+      const updatesById = new Map(updated.map((item) => [item.id, item]));
+      const nextProjects = previousProjects
+        .map((item) => updatesById.get(item.id) ?? item)
+        .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+
+      projectsRef.current = nextProjects;
+      setProjects(nextProjects);
+
+      try {
+        await saveProjectsOrder(
+          updated.map((project) => ({
+            id: project.id,
+            order: project.order,
+            project,
+          })),
+        );
+        showToast(successMessage);
+      } catch (err) {
+        projectsRef.current = previousProjects;
+        setProjects(previousProjects);
+        const msg =
+          err instanceof Error && err.message ? err.message : 'Unable to save project order.';
+        showToast(msg);
+        throw err;
+      }
     },
     [assertOwner, showToast],
   );
@@ -959,7 +1043,9 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         reorderSkills,
         removeSkill,
         updateCodingProfile,
+        reorderCodingProfiles,
         upsertProject,
+        reorderProjects,
         removeProject,
         updateEducation,
         updateSemester,

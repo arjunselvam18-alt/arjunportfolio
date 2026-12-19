@@ -16,6 +16,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { motion } from 'motion/react';
 import { SortableDragPreview } from '../components/SortableDragPreview';
 import { usePortfolio } from '../context/PortfolioContext';
 import { useSortableGrid } from '../hooks/useSortableGrid';
@@ -275,10 +276,12 @@ export const LearningPage: React.FC = () => {
             const canShowHandle = learningTopics.length > 1;
             const handleProps = getHandleProps(subject, idx);
             return (
-              <article
+              <motion.article
                 key={subject.id}
+                layout="position"
+                transition={{ layout: { duration: 0.22, ease: [0.16, 1, 0.3, 1] } }}
                 {...getItemProps(subject.id)}
-                className={`relative rounded-2xl border p-7 flex flex-col justify-between gap-6 transition-all duration-200 ${
+                className={`relative rounded-2xl border p-7 flex flex-col justify-between gap-6 transition-[border-color,background-color,box-shadow,opacity] duration-200 ${
                   isDragging
                     ? 'border-dashed border-[#B89352] bg-[#FFFDF9] opacity-45 scale-[0.99] shadow-none'
                     : isDropTarget
@@ -378,7 +381,7 @@ export const LearningPage: React.FC = () => {
                     {topicStatus}
                   </span>
                 </div>
-              </article>
+              </motion.article>
             );
           })}
         </div>

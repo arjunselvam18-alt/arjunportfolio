@@ -388,8 +388,12 @@ export async function getPortfolioSnapshot(isOwner: boolean): Promise<PortfolioS
         hasRemoteData: isInitialized,
         profile: s.profile,
         skills: Array.isArray(s.skills) ? [...s.skills].sort(compareSkillsByOrder) : s.skills,
-        codingProfiles: s.codingProfiles,
-        projects: s.projects,
+        codingProfiles: Array.isArray(s.codingProfiles)
+          ? [...s.codingProfiles].sort(compareSkillsByOrder)
+          : s.codingProfiles,
+        projects: Array.isArray(s.projects)
+          ? [...s.projects].sort(compareSkillsByOrder)
+          : s.projects,
         education: s.education,
         semesters: s.semesters,
         highlights: s.highlights,
@@ -1142,6 +1146,144 @@ export async function upsertCodingProfile(
   return nextCp;
 }
 
+export async function reorderCodingProfiles(
+  rawItems: unknown,
+): Promise<{ updated: number } | { error: string }> {
+  if (!Array.isArray(rawItems) || rawItems.length === 0) {
+    return { error: 'A non-empty list of coding profile positions is required.' };
+  }
+  if (rawItems.length > MAX_REORDER_ITEMS) {
+    return { error: `Cannot reorder more than ${MAX_REORDER_ITEMS} coding profiles at once.` };
+  }
+
+  const seen = new Set<string>();
+  const normalized: Array<{
+    id: string;
+    order: number;
+    fallbackProfile: Record<string, unknown> | null;
+  }> = [];
+
+  for (const rawEntry of rawItems) {
+    if (!rawEntry || typeof rawEntry !== 'object') {
+      return { error: 'Invalid coding profile reorder entry.' };
+    }
+    const entry = rawEntry as Record<string, unknown>;
+    const rawId = typeof entry.id === 'string' ? entry.id.trim() : '';
+    if (!VALID_REORDER_ID_RE.test(rawId)) {
+      return { error: 'Each reordered coding profile must include a valid id.' };
+    }
+    if (seen.has(rawId)) {
+      return { error: 'Duplicate coding profile id in reorder request.' };
+    }
+    seen.add(rawId);
+
+    const orderNum = Number(entry.order);
+    if (!Number.isFinite(orderNum)) {
+      return { error: 'Each reordered coding profile must include a numeric order.' };
+    }
+    const order = Math.max(0, Math.min(100, Math.floor(orderNum)));
+
+    let fallbackProfile: Record<string, unknown> | null = null;
+    if (entry.codingProfile && typeof entry.codingProfile === 'object') {
+      const candidate = sanitizeCodingProfileInput(rawId, {
+        ...(entry.codingProfile as Record<string, unknown>),
+        order,
+      });
+      if (String(candidate.platform || '').trim()) {
+        fallbackProfile = candidate;
+      }
+    }
+
+    normalized.push({ id: rawId, order, fallbackProfile });
+  }
+
+  let updated = 0;
+
+  if (!isDatabaseConfigured()) {
+    const s = loadLocalStoreSync();
+    const list = Array.isArray(s.codingProfiles) ? [...s.codingProfiles] : [];
+
+    for (const item of normalized) {
+      let idx = list.findIndex((existing) => String(existing.id || '') === item.id);
+      if (idx === -1 && item.fallbackProfile) {
+        const targetPlatform = String(item.fallbackProfile.platform || '').trim().toLowerCase();
+        idx = list.findIndex(
+          (existing) => String(existing.platform || '').trim().toLowerCase() === targetPlatform,
+        );
+      }
+
+      if (idx !== -1) {
+        list[idx] = { ...list[idx], order: item.order };
+        updated += 1;
+      } else if (item.fallbackProfile) {
+        list.push({ ...item.fallbackProfile, order: item.order });
+        updated += 1;
+      }
+    }
+
+    list.sort(compareSkillsByOrder);
+    await persistLocalStore({ ...s, initialized: true, codingProfiles: list });
+    return { updated };
+  }
+
+  const sql = getDb();
+  for (const item of normalized) {
+    const updatedById = (await sql`
+      UPDATE coding_profiles
+      SET sort_order = ${item.order}, updated_at = NOW()
+      WHERE id = ${item.id}
+      RETURNING id
+    `) as Array<{ id: string }>;
+
+    if (updatedById.length > 0) {
+      updated += 1;
+      continue;
+    }
+
+    if (!item.fallbackProfile) {
+      continue;
+    }
+
+    const fb = item.fallbackProfile;
+    const matchedByPlatform = (await sql`
+      SELECT id FROM coding_profiles
+      WHERE LOWER(BTRIM(platform)) = LOWER(BTRIM(${fb.platform}))
+      LIMIT 1
+    `) as Array<{ id: string }>;
+
+    if (matchedByPlatform[0]?.id) {
+      await sql`
+        UPDATE coding_profiles
+        SET sort_order = ${item.order}, updated_at = NOW()
+        WHERE id = ${String(matchedByPlatform[0].id)}
+      `;
+      updated += 1;
+      continue;
+    }
+
+    await sql`
+      INSERT INTO coding_profiles (
+        id, platform, username, profile_url, sort_order, is_public, updated_at
+      ) VALUES (
+        ${item.id},
+        ${fb.platform},
+        ${fb.username},
+        ${fb.profileUrl},
+        ${item.order},
+        ${Boolean(fb.isPublic)},
+        NOW()
+      )
+      ON CONFLICT (id) DO UPDATE SET
+        sort_order = EXCLUDED.sort_order,
+        updated_at = NOW()
+    `;
+    updated += 1;
+  }
+
+  await markPortfolioInitialized();
+  return { updated };
+}
+
 export async function upsertProject(
   rawId: string,
   body: Record<string, unknown>,
@@ -1214,6 +1356,137 @@ export async function upsertProject(
 
   await markPortfolioInitialized();
   return nextProject;
+}
+
+export async function reorderProjects(
+  rawItems: unknown,
+): Promise<{ updated: number } | { error: string }> {
+  if (!Array.isArray(rawItems) || rawItems.length === 0) {
+    return { error: 'A non-empty list of project positions is required.' };
+  }
+  if (rawItems.length > MAX_REORDER_ITEMS) {
+    return { error: `Cannot reorder more than ${MAX_REORDER_ITEMS} projects at once.` };
+  }
+
+  const seen = new Set<string>();
+  const normalized: Array<{
+    id: string;
+    order: number;
+    fallbackProject: Record<string, unknown> | null;
+  }> = [];
+
+  for (const rawEntry of rawItems) {
+    if (!rawEntry || typeof rawEntry !== 'object') {
+      return { error: 'Invalid project reorder entry.' };
+    }
+    const entry = rawEntry as Record<string, unknown>;
+    const rawId = typeof entry.id === 'string' ? entry.id.trim() : '';
+    if (!VALID_REORDER_ID_RE.test(rawId)) {
+      return { error: 'Each reordered project must include a valid id.' };
+    }
+    if (seen.has(rawId)) {
+      return { error: 'Duplicate project id in reorder request.' };
+    }
+    seen.add(rawId);
+
+    const orderNum = Number(entry.order);
+    if (!Number.isFinite(orderNum)) {
+      return { error: 'Each reordered project must include a numeric order.' };
+    }
+    const order = Math.max(0, Math.min(100, Math.floor(orderNum)));
+
+    let fallbackProject: Record<string, unknown> | null = null;
+    if (entry.project && typeof entry.project === 'object') {
+      const candidate = sanitizeProjectInput(rawId, {
+        ...(entry.project as Record<string, unknown>),
+        order,
+      });
+      if (String(candidate.title || '').trim()) {
+        fallbackProject = candidate;
+      }
+    }
+
+    normalized.push({ id: rawId, order, fallbackProject });
+  }
+
+  let updated = 0;
+
+  if (!isDatabaseConfigured()) {
+    const s = loadLocalStoreSync();
+    const list = Array.isArray(s.projects) ? [...s.projects] : [];
+
+    for (const item of normalized) {
+      const idx = list.findIndex((existing) => String(existing.id || '') === item.id);
+      if (idx !== -1) {
+        list[idx] = { ...list[idx], order: item.order };
+        updated += 1;
+      } else if (item.fallbackProject) {
+        list.push({ ...item.fallbackProject, order: item.order });
+        updated += 1;
+      }
+    }
+
+    list.sort(compareSkillsByOrder);
+    await persistLocalStore({ ...s, initialized: true, projects: list });
+    return { updated };
+  }
+
+  const sql = getDb();
+  for (const item of normalized) {
+    const updatedById = (await sql`
+      UPDATE projects
+      SET sort_order = ${item.order}, updated_at = NOW()
+      WHERE id = ${item.id}
+      RETURNING id
+    `) as Array<{ id: string }>;
+
+    if (updatedById.length > 0) {
+      updated += 1;
+      continue;
+    }
+
+    if (!item.fallbackProject) {
+      continue;
+    }
+
+    const fb = item.fallbackProject;
+    await sql`
+      INSERT INTO projects (
+        id, title, short_description, full_details, overview, problem_statement, solution,
+        key_features, technologies, role_intro, role_contributions, challenges_and_learning,
+        status, status_detail, github_url, live_url, image_url, featured, sort_order, is_public, updated_at
+      ) VALUES (
+        ${item.id},
+        ${fb.title},
+        ${fb.shortDescription},
+        ${fb.fullDetails},
+        ${fb.overview},
+        ${fb.problemStatement},
+        ${fb.solution},
+        ${JSON.stringify(fb.keyFeatures)}::jsonb,
+        ${JSON.stringify(fb.technologies)}::jsonb,
+        ${fb.roleIntro},
+        ${JSON.stringify(fb.roleContributions)}::jsonb,
+        ${JSON.stringify(fb.challengesAndLearning)}::jsonb,
+        ${fb.status},
+        ${fb.statusDetail},
+        ${fb.githubUrl},
+        ${fb.liveUrl},
+        ${fb.imageUrl},
+        ${Boolean(fb.featured)},
+        ${item.order},
+        ${Boolean(fb.isPublic)},
+        NOW()
+      )
+      ON CONFLICT (id) DO UPDATE SET
+        sort_order = EXCLUDED.sort_order,
+        updated_at = NOW()
+    `;
+    updated += 1;
+  }
+
+  await markPortfolioInitialized();
+  return { updated };
 }
 
 export async function deleteProjectById(rawId: string): Promise<void> {

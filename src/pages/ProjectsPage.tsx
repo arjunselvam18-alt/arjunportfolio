@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ChevronDown,
@@ -7,6 +7,7 @@ import {
   ExternalLink,
   FolderGit2,
   Github,
+  GripVertical,
   Plus,
   Save,
   Trash2,
@@ -14,7 +15,9 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { FileAttachmentControl } from '../components/FileAttachmentControl';
+import { SortableDragPreview } from '../components/SortableDragPreview';
 import { usePortfolio } from '../context/PortfolioContext';
+import { useSortableGrid } from '../hooks/useSortableGrid';
 import { isValidPortfolioUrl } from '../services/portfolioService';
 import { ProjectItem } from '../types/portfolio';
 
@@ -31,6 +34,7 @@ export const ProjectsPage: React.FC = () => {
     isEditVerified,
     requestOwnerAction,
     upsertProject,
+    reorderProjects,
     removeProject,
     showToast,
   } = usePortfolio();
@@ -45,6 +49,7 @@ export const ProjectsPage: React.FC = () => {
 
   const [deleteTarget, setDeleteTarget] = useState<ProjectItem | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [reordering, setReordering] = useState(false);
 
   useEffect(() => {
     if (!editingProject && !deleteTarget) return;
@@ -95,7 +100,7 @@ export const ProjectsPage: React.FC = () => {
           liveUrl: '',
           imageUrl: '',
           featured: false,
-          order: projects.length + 1,
+          order: Math.max(0, ...projects.map((p) => p.order)) + 1,
           isPublic: true,
         };
 
@@ -178,9 +183,92 @@ export const ProjectsPage: React.FC = () => {
     }
   };
 
-  const orderedProjects = [...projects].sort((a, b) => {
-    if (a.featured !== b.featured) return a.featured ? -1 : 1;
-    return a.order - b.order;
+  const featuredProjects = useMemo(
+    () =>
+      projects
+        .filter((p) => p.featured)
+        .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id)),
+    [projects],
+  );
+  const regularProjects = useMemo(
+    () =>
+      projects
+        .filter((p) => !p.featured)
+        .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id)),
+    [projects],
+  );
+
+  const handleRequestReorderVerify = useCallback(() => {
+    requestOwnerAction(() => showToast('Owner verified. Drag any project handle to reorder.'));
+  }, [requestOwnerAction, showToast]);
+
+  const handleReorderFeatured = useCallback(
+    async (nextFeatured: ProjectItem[]) => {
+      if (reordering) return;
+      setReordering(true);
+      try {
+        const updated = [...nextFeatured, ...regularProjects].map((project, idx) => ({
+          ...project,
+          order: idx + 1,
+        }));
+        await reorderProjects(updated, 'Featured project order saved.');
+      } catch {
+        // Error toast and rollback handled inside PortfolioContext
+      } finally {
+        setReordering(false);
+      }
+    },
+    [regularProjects, reorderProjects, reordering],
+  );
+
+  const handleReorderRegular = useCallback(
+    async (nextRegular: ProjectItem[]) => {
+      if (reordering) return;
+      setReordering(true);
+      try {
+        const updated = [...featuredProjects, ...nextRegular].map((project, idx) => ({
+          ...project,
+          order: idx + 1,
+        }));
+        await reorderProjects(updated, 'Project order saved.');
+      } catch {
+        // Error toast and rollback handled inside PortfolioContext
+      } finally {
+        setReordering(false);
+      }
+    },
+    [featuredProjects, reorderProjects, reordering],
+  );
+
+  const getProjectLabel = useCallback((project: ProjectItem) => project.title, []);
+  const {
+    containerRef: featuredContainerRef,
+    previewRef: featuredPreviewRef,
+    activeId: activeFeaturedId,
+    overId: overFeaturedId,
+    activeLabel: activeFeaturedLabel,
+    getItemProps: getFeaturedItemProps,
+    getHandleProps: getFeaturedHandleProps,
+  } = useSortableGrid({
+    items: featuredProjects,
+    enabled: isEditVerified && !saving && !deleting && !reordering && featuredProjects.length > 1,
+    getLabel: getProjectLabel,
+    onReorder: handleReorderFeatured,
+  });
+
+  const {
+    containerRef: regularContainerRef,
+    previewRef: regularPreviewRef,
+    activeId: activeRegularId,
+    overId: overRegularId,
+    activeLabel: activeRegularLabel,
+    getItemProps: getRegularItemProps,
+    getHandleProps: getRegularHandleProps,
+  } = useSortableGrid({
+    items: regularProjects,
+    enabled: isEditVerified && !saving && !deleting && !reordering && regularProjects.length > 1,
+    getLabel: getProjectLabel,
+    onReorder: handleReorderRegular,
   });
 
   const renderProjectImage = (project: ProjectItem, featured: boolean) => {
@@ -254,9 +342,16 @@ export const ProjectsPage: React.FC = () => {
         </button>
       </div>
 
-      <div className="grid lg:grid-cols-2 gap-x-10 gap-y-16 items-start">
-        {orderedProjects.map((project, index) => {
-          const isFeaturedCard = project.featured || index === 0;
+      {(() => {
+        const renderProjectCard = (
+          project: ProjectItem,
+          localIndex: number,
+          group: 'featured' | 'regular',
+        ) => {
+          const isFeaturedCard =
+            group === 'featured' || (featuredProjects.length === 0 && localIndex === 0);
+          const displayIndex =
+            group === 'featured' ? localIndex : featuredProjects.length + localIndex;
           const isExpanded = Boolean(expandedIds[project.id]);
           const overviewText = project.overview || project.shortDescription;
           const solutionText = project.solution || project.fullDetails;
@@ -264,16 +359,51 @@ export const ProjectsPage: React.FC = () => {
           const roleContributions = project.roleContributions || [];
           const challengesAndLearning = project.challengesAndLearning || [];
           const statusDetailText = project.statusDetail || project.status;
+          const isDragging =
+            group === 'featured'
+              ? activeFeaturedId === project.id
+              : activeRegularId === project.id;
+          const isDropTarget =
+            group === 'featured'
+              ? overFeaturedId === project.id
+              : overRegularId === project.id;
+          const canShowHandle =
+            group === 'featured' ? featuredProjects.length > 1 : regularProjects.length > 1;
+          const itemProps =
+            group === 'featured'
+              ? getFeaturedItemProps(project.id)
+              : getRegularItemProps(project.id);
+          const handleProps =
+            group === 'featured'
+              ? getFeaturedHandleProps(project, localIndex)
+              : getRegularHandleProps(project, localIndex);
 
           return (
-            <article
+            <motion.article
               key={project.id}
-              className={`flex flex-col gap-5 ${
+              layout="position"
+              transition={{ layout: { duration: 0.22, ease: [0.16, 1, 0.3, 1] } }}
+              {...itemProps}
+              className={`relative flex flex-col gap-5 rounded-2xl transition-[border-color,background-color,box-shadow,opacity] duration-200 ${
                 isFeaturedCard
                   ? 'lg:col-span-2 pb-10 border-b border-[#E3DACD]'
                   : 'pb-8 border-b border-[#E3DACD]'
+              } ${
+                isDragging
+                  ? 'border border-dashed border-[#B89352] bg-[#FFFDF9]/80 p-3 -m-3 opacity-45 scale-[0.99]'
+                  : isDropTarget
+                    ? 'border border-[#B89352] bg-[#FBF8F3] p-3 -m-3 ring-2 ring-[#B89352]/45 shadow-[0_12px_30px_rgba(44,30,22,0.1)]'
+                    : ''
               }`}
             >
+              {isDropTarget && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 z-10 rounded-full bg-[#B89352] px-2.5 py-0.5 text-[10px] font-semibold tracking-wide text-[#FFFDF9] shadow-xs"
+                >
+                  Move here
+                </span>
+              )}
               <div
                 className={
                   isFeaturedCard ? 'grid lg:grid-cols-12 gap-10 items-center' : 'space-y-6'
@@ -287,13 +417,32 @@ export const ProjectsPage: React.FC = () => {
                   <div className="space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <p className="text-xs text-[#726155]">
-                        {project.featured ? 'Featured Project' : `Project 0${index + 1}`}
+                        {project.featured ? 'Featured Project' : `Project 0${displayIndex + 1}`}
                         <span aria-hidden="true"> · </span>
                         <span className="font-editorial text-sm text-[#8F6D36]">
                           {project.status}
                         </span>
                       </p>
                       <div className="flex items-center gap-1.5 shrink-0">
+                        {canShowHandle && (
+                          <button
+                            type="button"
+                            disabled={reordering}
+                            {...handleProps}
+                            onClick={!isEditVerified ? handleRequestReorderVerify : undefined}
+                            aria-label={`Reorder ${project.title}`}
+                            title={
+                              isEditVerified
+                                ? 'Drag to reorder (or use arrow keys)'
+                                : 'Verify owner access to reorder'
+                            }
+                            className={`p-2 rounded-full border border-[#D6CABB] bg-[#FFFDF9] text-[#726155] hover:text-[#2C1E16] hover:bg-[#F3EDE2] transition-colors touch-none select-none disabled:opacity-40 ${
+                              isEditVerified ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
+                            }`}
+                          >
+                            <GripVertical className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => requestOwnerAction(() => openEditor(project))}
@@ -580,10 +729,44 @@ export const ProjectsPage: React.FC = () => {
                   </motion.div>
                 )}
               </AnimatePresence>
-            </article>
+            </motion.article>
           );
-        })}
-      </div>
+        };
+
+        return (
+          <div className="space-y-16">
+            {featuredProjects.length > 0 && (
+              <>
+                <div
+                  ref={featuredContainerRef}
+                  data-sortable-container=""
+                  className="grid lg:grid-cols-2 gap-x-10 gap-y-16 items-start"
+                >
+                  {featuredProjects.map((project, idx) =>
+                    renderProjectCard(project, idx, 'featured'),
+                  )}
+                </div>
+                <SortableDragPreview label={activeFeaturedLabel} previewRef={featuredPreviewRef} />
+              </>
+            )}
+
+            {regularProjects.length > 0 && (
+              <>
+                <div
+                  ref={regularContainerRef}
+                  data-sortable-container=""
+                  className="grid lg:grid-cols-2 gap-x-10 gap-y-16 items-start"
+                >
+                  {regularProjects.map((project, idx) =>
+                    renderProjectCard(project, idx, 'regular'),
+                  )}
+                </div>
+                <SortableDragPreview label={activeRegularLabel} previewRef={regularPreviewRef} />
+              </>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Owner-Only Add/Edit Project Modal */}
       {editingProject && isEditVerified && (

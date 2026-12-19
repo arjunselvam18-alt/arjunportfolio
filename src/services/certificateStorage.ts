@@ -70,6 +70,7 @@ export interface PrivateAchievementRecord {
   mimeType?: AllowedCertMime;
   sizeBytes?: number;
   isPublic?: boolean;
+  sortOrder?: number;
   storagePath?: string;
   blobUrl?: string;
   createdAt: string;
@@ -106,6 +107,7 @@ export interface PrivateWorkshopRecord {
   mimeType?: AllowedCertMime;
   sizeBytes?: number;
   isPublic?: boolean;
+  sortOrder?: number;
   storagePath?: string;
   blobUrl?: string;
   createdAt: string;
@@ -803,6 +805,9 @@ export async function listPrivateAchievements(_isOwner = true): Promise<{
           sizeBytes: row.sizeBytes ? Number(row.sizeBytes) : undefined,
           hasFile: Boolean(row.filePath && row.fileName),
           isPublic,
+          ...(typeof row.sortOrder === 'number' && Number.isFinite(row.sortOrder)
+            ? { sortOrder: row.sortOrder }
+            : {}),
           storagePath: row.filePath,
           ...(isPublic && row.blobUrl ? { blobUrl: row.blobUrl } : {}),
           createdAt: row.createdAt,
@@ -838,6 +843,9 @@ export async function listPrivateAchievements(_isOwner = true): Promise<{
           sizeBytes: rec.sizeBytes,
           hasFile: Boolean(rec.blob && rec.fileName),
           isPublic: localPublic,
+          ...(typeof rec.sortOrder === 'number' && Number.isFinite(rec.sortOrder)
+            ? { sortOrder: rec.sortOrder }
+            : {}),
           storagePath: rec.storagePath,
           blobUrl: rec.blobUrl,
           createdAt: rec.createdAt,
@@ -847,7 +855,7 @@ export async function listPrivateAchievements(_isOwner = true): Promise<{
     }
   }
 
-  items.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  items.sort(compareCertificatesByOrder);
   return { items, imageBlobs };
 }
 
@@ -879,6 +887,9 @@ export async function getPrivateAchievementRecord(
         mimeType: row.mimeType ? mimeType : undefined,
         sizeBytes: row.sizeBytes ? Number(row.sizeBytes) : undefined,
         isPublic,
+        ...(typeof row.sortOrder === 'number' && Number.isFinite(row.sortOrder)
+          ? { sortOrder: row.sortOrder }
+          : {}),
         storagePath: row.filePath,
         ...(isPublic && row.blobUrl ? { blobUrl: row.blobUrl } : {}),
         createdAt: row.createdAt,
@@ -1007,6 +1018,21 @@ export async function savePrivateAchievement(
     throw new Error(errBody.error || 'Failed to save achievement.');
   }
 
+  const existingSortOrder =
+    typeof existingRemoteRow?.sortOrder === 'number' && Number.isFinite(existingRemoteRow.sortOrder)
+      ? existingRemoteRow.sortOrder
+      : typeof existingLocal?.sortOrder === 'number' && Number.isFinite(existingLocal.sortOrder)
+        ? existingLocal.sortOrder
+        : undefined;
+
+  const savedBody = (await saveResp.json().catch(() => ({}))) as {
+    item?: { sortOrder?: number };
+  };
+  const savedSortOrder =
+    typeof savedBody.item?.sortOrder === 'number' && Number.isFinite(savedBody.item.sortOrder)
+      ? savedBody.item.sortOrder
+      : existingSortOrder;
+
   const localRecord: PrivateAchievementRecord = {
     id,
     title: payload.title.trim(),
@@ -1018,6 +1044,7 @@ export async function savePrivateAchievement(
     mimeType,
     sizeBytes,
     isPublic,
+    ...(savedSortOrder !== undefined ? { sortOrder: savedSortOrder } : {}),
     storagePath,
     blobUrl,
     createdAt,
@@ -1041,6 +1068,7 @@ export async function savePrivateAchievement(
       sizeBytes,
       hasFile: Boolean((storagePath || blob) && fileName),
       isPublic,
+      ...(savedSortOrder !== undefined ? { sortOrder: savedSortOrder } : {}),
       storagePath,
       ...(isPublic && blobUrl ? { blobUrl } : {}),
       createdAt,
@@ -1048,6 +1076,37 @@ export async function savePrivateAchievement(
     },
     imageBlob: blob && mimeType && mimeType !== 'application/pdf' ? blob : undefined,
   };
+}
+
+export async function reorderPrivateAchievements(orderedIds: string[]): Promise<void> {
+  const authHeaders = getOwnerAuthHeaders();
+  const resp = await fetch('/api/portfolio/credentials/achievement/reorder', {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify({ orderedIds }),
+  });
+  if (!resp.ok) {
+    const errBody = (await resp.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errBody.error || 'Failed to save achievement order.');
+  }
+
+  const orderMap = new Map(orderedIds.map((id, index) => [id, index]));
+  const localRecords = await listLocalStoreRecords<PrivateAchievementRecord>(
+    ACHIEVEMENT_STORE,
+  ).catch(() => []);
+  await Promise.all(
+    localRecords.map(async (rec) => {
+      const nextOrder = orderMap.get(rec.id);
+      if (nextOrder !== undefined && rec.sortOrder !== nextOrder) {
+        await putLocalStoreRecord(ACHIEVEMENT_STORE, { ...rec, sortOrder: nextOrder }).catch(
+          () => undefined,
+        );
+      }
+    }),
+  );
 }
 
 export async function deletePrivateAchievement(id: string): Promise<void> {
@@ -1103,6 +1162,9 @@ export async function listPrivateWorkshops(_isOwner = true): Promise<{
           sizeBytes: row.sizeBytes ? Number(row.sizeBytes) : undefined,
           hasFile: Boolean(row.filePath && row.fileName),
           isPublic,
+          ...(typeof row.sortOrder === 'number' && Number.isFinite(row.sortOrder)
+            ? { sortOrder: row.sortOrder }
+            : {}),
           storagePath: row.filePath,
           ...(isPublic && row.blobUrl ? { blobUrl: row.blobUrl } : {}),
           createdAt: row.createdAt,
@@ -1139,6 +1201,9 @@ export async function listPrivateWorkshops(_isOwner = true): Promise<{
           sizeBytes: rec.sizeBytes,
           hasFile: Boolean(rec.blob && rec.fileName),
           isPublic: localPublic,
+          ...(typeof rec.sortOrder === 'number' && Number.isFinite(rec.sortOrder)
+            ? { sortOrder: rec.sortOrder }
+            : {}),
           storagePath: rec.storagePath,
           blobUrl: rec.blobUrl,
           createdAt: rec.createdAt,
@@ -1148,7 +1213,7 @@ export async function listPrivateWorkshops(_isOwner = true): Promise<{
     }
   }
 
-  items.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  items.sort(compareCertificatesByOrder);
   return { items, imageBlobs };
 }
 
@@ -1181,6 +1246,9 @@ export async function getPrivateWorkshopRecord(
         mimeType: row.mimeType ? mimeType : undefined,
         sizeBytes: row.sizeBytes ? Number(row.sizeBytes) : undefined,
         isPublic,
+        ...(typeof row.sortOrder === 'number' && Number.isFinite(row.sortOrder)
+          ? { sortOrder: row.sortOrder }
+          : {}),
         storagePath: row.filePath,
         ...(isPublic && row.blobUrl ? { blobUrl: row.blobUrl } : {}),
         createdAt: row.createdAt,
@@ -1310,6 +1378,21 @@ export async function savePrivateWorkshop(
     throw new Error(errBody.error || 'Failed to save workshop entry.');
   }
 
+  const existingSortOrder =
+    typeof existingRemoteRow?.sortOrder === 'number' && Number.isFinite(existingRemoteRow.sortOrder)
+      ? existingRemoteRow.sortOrder
+      : typeof existingLocal?.sortOrder === 'number' && Number.isFinite(existingLocal.sortOrder)
+        ? existingLocal.sortOrder
+        : undefined;
+
+  const savedBody = (await saveResp.json().catch(() => ({}))) as {
+    item?: { sortOrder?: number };
+  };
+  const savedSortOrder =
+    typeof savedBody.item?.sortOrder === 'number' && Number.isFinite(savedBody.item.sortOrder)
+      ? savedBody.item.sortOrder
+      : existingSortOrder;
+
   const localRecord: PrivateWorkshopRecord = {
     id,
     title: payload.title.trim(),
@@ -1322,6 +1405,7 @@ export async function savePrivateWorkshop(
     mimeType,
     sizeBytes,
     isPublic,
+    ...(savedSortOrder !== undefined ? { sortOrder: savedSortOrder } : {}),
     storagePath,
     blobUrl,
     createdAt,
@@ -1346,6 +1430,7 @@ export async function savePrivateWorkshop(
       sizeBytes,
       hasFile: Boolean((storagePath || blob) && fileName),
       isPublic,
+      ...(savedSortOrder !== undefined ? { sortOrder: savedSortOrder } : {}),
       storagePath,
       ...(isPublic && blobUrl ? { blobUrl } : {}),
       createdAt,
@@ -1353,6 +1438,37 @@ export async function savePrivateWorkshop(
     },
     imageBlob: blob && mimeType && mimeType !== 'application/pdf' ? blob : undefined,
   };
+}
+
+export async function reorderPrivateWorkshops(orderedIds: string[]): Promise<void> {
+  const authHeaders = getOwnerAuthHeaders();
+  const resp = await fetch('/api/portfolio/credentials/workshop/reorder', {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify({ orderedIds }),
+  });
+  if (!resp.ok) {
+    const errBody = (await resp.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errBody.error || 'Failed to save workshop order.');
+  }
+
+  const orderMap = new Map(orderedIds.map((id, index) => [id, index]));
+  const localRecords = await listLocalStoreRecords<PrivateWorkshopRecord>(WORKSHOP_STORE).catch(
+    () => [],
+  );
+  await Promise.all(
+    localRecords.map(async (rec) => {
+      const nextOrder = orderMap.get(rec.id);
+      if (nextOrder !== undefined && rec.sortOrder !== nextOrder) {
+        await putLocalStoreRecord(WORKSHOP_STORE, { ...rec, sortOrder: nextOrder }).catch(
+          () => undefined,
+        );
+      }
+    }),
+  );
 }
 
 export async function deletePrivateWorkshop(id: string): Promise<void> {

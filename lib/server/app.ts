@@ -60,7 +60,9 @@ import {
   listContactMessages,
   lookupDocumentAccess,
   markProfilePhotoDeletedMeta,
+  reorderCodingProfiles,
   reorderCredentials,
+  reorderProjects,
   reorderSkills,
   saveMarksheetMeta,
   saveProfilePhotoMeta,
@@ -553,6 +555,20 @@ export function createApiApp(existingApp?: Express): Express {
   );
 
   app.put(
+    '/api/portfolio/coding-profiles/reorder',
+    requireOwnerAuth,
+    jsonParser,
+    asyncRoute(async (req: Request, res: Response) => {
+      const result = await reorderCodingProfiles(req.body?.items);
+      if ('error' in result) {
+        res.status(400).json({ error: result.error });
+        return;
+      }
+      res.json({ ok: true, updated: result.updated });
+    }),
+  );
+
+  app.put(
     '/api/portfolio/coding-profiles/:id',
     requireOwnerAuth,
     jsonParser,
@@ -562,6 +578,20 @@ export function createApiApp(existingApp?: Express): Express {
         req.body || {},
       );
       res.json({ ok: true, codingProfile });
+    }),
+  );
+
+  app.put(
+    '/api/portfolio/projects/reorder',
+    requireOwnerAuth,
+    jsonParser,
+    asyncRoute(async (req: Request, res: Response) => {
+      const result = await reorderProjects(req.body?.items);
+      if ('error' in result) {
+        res.status(400).json({ error: result.error });
+        return;
+      }
+      res.json({ ok: true, updated: result.updated });
     }),
   );
 

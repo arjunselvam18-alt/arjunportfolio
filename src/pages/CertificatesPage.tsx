@@ -44,7 +44,9 @@ import {
   listPrivateAchievements,
   listPrivateCertificates,
   listPrivateWorkshops,
+  reorderPrivateAchievements,
   reorderPrivateCertificates,
+  reorderPrivateWorkshops,
   savePrivateAchievement,
   savePrivateCertificate,
   savePrivateWorkshop,
@@ -218,6 +220,92 @@ export const CertificatesPage: React.FC = () => {
     enabled: isEditVerified && !saving && !deleting && !reordering && certificates.length > 1,
     getLabel: getCertificateLabel,
     onReorder: handleReorderCertificates,
+  });
+
+  const handleReorderWorkshops = useCallback(
+    async (nextWorkshops: WorkshopMeta[]) => {
+      if (reordering) return;
+      const previousItems = workshops;
+      const updated = nextWorkshops.map((item, idx) => ({
+        ...item,
+        sortOrder: idx,
+      }));
+      setWorkshops(updated);
+      setReordering(true);
+
+      try {
+        assertOwner();
+        await reorderPrivateWorkshops(updated.map((item) => item.id));
+        showToast('Workshop order saved.');
+      } catch (err) {
+        setWorkshops(previousItems);
+        showToast(
+          err instanceof Error && err.message ? err.message : 'Unable to save workshop order.',
+        );
+      } finally {
+        setReordering(false);
+      }
+    },
+    [assertOwner, reordering, showToast, workshops],
+  );
+
+  const getWorkshopLabel = useCallback((item: WorkshopMeta) => item.title, []);
+  const {
+    containerRef: workContainerRef,
+    previewRef: workPreviewRef,
+    activeId: activeWorkId,
+    overId: overWorkId,
+    activeLabel: activeWorkLabel,
+    getItemProps: getWorkItemProps,
+    getHandleProps: getWorkHandleProps,
+  } = useSortableGrid({
+    items: workshops,
+    enabled: isEditVerified && !saving && !deleting && !reordering && workshops.length > 1,
+    getLabel: getWorkshopLabel,
+    onReorder: handleReorderWorkshops,
+  });
+
+  const handleReorderAchievements = useCallback(
+    async (nextAchievements: AchievementMeta[]) => {
+      if (reordering) return;
+      const previousItems = achievements;
+      const updated = nextAchievements.map((item, idx) => ({
+        ...item,
+        sortOrder: idx,
+      }));
+      setAchievements(updated);
+      setReordering(true);
+
+      try {
+        assertOwner();
+        await reorderPrivateAchievements(updated.map((item) => item.id));
+        showToast('Achievement order saved.');
+      } catch (err) {
+        setAchievements(previousItems);
+        showToast(
+          err instanceof Error && err.message ? err.message : 'Unable to save achievement order.',
+        );
+      } finally {
+        setReordering(false);
+      }
+    },
+    [achievements, assertOwner, reordering, showToast],
+  );
+
+  const getAchievementLabel = useCallback((item: AchievementMeta) => item.title, []);
+  const {
+    containerRef: achContainerRef,
+    previewRef: achPreviewRef,
+    activeId: activeAchId,
+    overId: overAchId,
+    activeLabel: activeAchLabel,
+    getItemProps: getAchItemProps,
+    getHandleProps: getAchHandleProps,
+  } = useSortableGrid({
+    items: achievements,
+    enabled: isEditVerified && !saving && !deleting && !reordering && achievements.length > 1,
+    getLabel: getAchievementLabel,
+    onReorder: handleReorderAchievements,
   });
 
   const certFileInputRef = useRef<HTMLInputElement>(null);
@@ -656,7 +744,9 @@ export const CertificatesPage: React.FC = () => {
 
       setAchievements((prev) =>
         prev.some((a) => a.id === meta.id)
-          ? prev.map((a) => (a.id === meta.id ? meta : a))
+          ? prev.map((a) =>
+              a.id === meta.id ? { ...meta, sortOrder: meta.sortOrder ?? a.sortOrder } : a,
+            )
           : [meta, ...prev],
       );
       setOrRevokePreview(`achievement:${meta.id}`, imageBlob, shouldReplacePreview);
@@ -767,7 +857,9 @@ export const CertificatesPage: React.FC = () => {
 
       setWorkshops((prev) =>
         prev.some((w) => w.id === meta.id)
-          ? prev.map((w) => (w.id === meta.id ? meta : w))
+          ? prev.map((w) =>
+              w.id === meta.id ? { ...meta, sortOrder: meta.sortOrder ?? w.sortOrder } : w,
+            )
           : [meta, ...prev],
       );
       setOrRevokePreview(`workshop:${meta.id}`, imageBlob, shouldReplacePreview);
@@ -944,10 +1036,12 @@ export const CertificatesPage: React.FC = () => {
               const handleProps = getCertHandleProps(item, idx);
 
               return (
-                <article
+                <motion.article
                   key={item.id}
+                  layout="position"
+                  transition={{ layout: { duration: 0.22, ease: [0.16, 1, 0.3, 1] } }}
                   {...getCertItemProps(item.id)}
-                  className={`relative rounded-2xl border overflow-hidden flex flex-col justify-between transition-all duration-200 ${
+                  className={`relative rounded-2xl border overflow-hidden flex flex-col justify-between transition-[border-color,background-color,box-shadow,opacity] duration-200 ${
                     isDragging
                       ? 'border-dashed border-[#B89352] bg-[#FFFDF9] opacity-45 scale-[0.99] shadow-none'
                       : isDropTarget
@@ -1141,7 +1235,7 @@ export const CertificatesPage: React.FC = () => {
                       Delete
                     </button>
                   </div>
-                </article>
+                </motion.article>
               );
             })}
           </div>
@@ -1209,17 +1303,42 @@ export const CertificatesPage: React.FC = () => {
             </button>
           </div>
         ) : (
-          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {workshops.map((item) => {
+          <div
+            ref={workContainerRef}
+            data-sortable-container=""
+            className="grid md:grid-cols-2 lg:grid-cols-3 gap-6"
+          >
+            {workshops.map((item, idx) => {
               const isBusy = actionBusyKey === `workshop:${item.id}`;
               const imagePreview = previewUrls[`workshop:${item.id}`];
               const isPdf = item.mimeType === 'application/pdf';
+              const isDragging = activeWorkId === item.id;
+              const isDropTarget = overWorkId === item.id;
+              const canShowHandle = workshops.length > 1;
+              const handleProps = getWorkHandleProps(item, idx);
 
               return (
-                <article
+                <motion.article
                   key={item.id}
-                  className="rounded-2xl border border-[#E3DACD] bg-[#FFFDF9] overflow-hidden flex flex-col justify-between shadow-[0_4px_18px_rgba(44,30,22,0.03)] hover:shadow-[0_10px_28px_rgba(44,30,22,0.06)] transition-shadow"
+                  layout="position"
+                  transition={{ layout: { duration: 0.22, ease: [0.16, 1, 0.3, 1] } }}
+                  {...getWorkItemProps(item.id)}
+                  className={`relative rounded-2xl border overflow-hidden flex flex-col justify-between transition-[border-color,background-color,box-shadow,opacity] duration-200 ${
+                    isDragging
+                      ? 'border-dashed border-[#B89352] bg-[#FFFDF9] opacity-45 scale-[0.99] shadow-none'
+                      : isDropTarget
+                        ? 'border-[#B89352] bg-[#FBF8F3] ring-2 ring-[#B89352]/45 shadow-[0_12px_30px_rgba(44,30,22,0.12)]'
+                        : 'border-[#E3DACD] bg-[#FFFDF9] shadow-[0_4px_18px_rgba(44,30,22,0.03)] hover:shadow-[0_10px_28px_rgba(44,30,22,0.06)]'
+                  }`}
                 >
+                  {isDropTarget && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 z-10 rounded-full bg-[#B89352] px-2.5 py-0.5 text-[10px] font-semibold tracking-wide text-[#FFFDF9] shadow-xs"
+                    >
+                      Move here
+                    </span>
+                  )}
                   <div>
                     {item.hasFile && (
                       <button
@@ -1270,6 +1389,34 @@ export const CertificatesPage: React.FC = () => {
                         </div>
 
                         <div className="flex items-center gap-1 shrink-0">
+                          {canShowHandle && (
+                            <button
+                              type="button"
+                              disabled={reordering || isBusy}
+                              {...handleProps}
+                              onClick={
+                                !isEditVerified
+                                  ? () =>
+                                      requestOwnerAction(() =>
+                                        showToast(
+                                          'Owner verified. Drag any workshop handle to reorder.',
+                                        ),
+                                      )
+                                  : undefined
+                              }
+                              aria-label={`Reorder ${item.title}`}
+                              title={
+                                isEditVerified
+                                  ? 'Drag to reorder (or use arrow keys)'
+                                  : 'Verify owner access to reorder'
+                              }
+                              className={`p-1.5 rounded-lg text-[#726155] hover:text-[#2C1E16] hover:bg-[#F3EDE2] transition-colors touch-none select-none disabled:opacity-40 ${
+                                isEditVerified ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
+                              }`}
+                            >
+                              <GripVertical className="w-4 h-4" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => requestOwnerAction(() => openEditWorkshop(item))}
@@ -1346,11 +1493,12 @@ export const CertificatesPage: React.FC = () => {
                       Delete
                     </button>
                   </div>
-                </article>
+                </motion.article>
               );
             })}
           </div>
         )}
+        <SortableDragPreview label={activeWorkLabel} previewRef={workPreviewRef} />
       </motion.section>
 
       {/* ================================================================= */}
@@ -1412,17 +1560,42 @@ export const CertificatesPage: React.FC = () => {
             </button>
           </div>
         ) : (
-          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {achievements.map((item) => {
+          <div
+            ref={achContainerRef}
+            data-sortable-container=""
+            className="grid md:grid-cols-2 lg:grid-cols-3 gap-6"
+          >
+            {achievements.map((item, idx) => {
               const isBusy = actionBusyKey === `achievement:${item.id}`;
               const imagePreview = previewUrls[`achievement:${item.id}`];
               const isPdf = item.mimeType === 'application/pdf';
+              const isDragging = activeAchId === item.id;
+              const isDropTarget = overAchId === item.id;
+              const canShowHandle = achievements.length > 1;
+              const handleProps = getAchHandleProps(item, idx);
 
               return (
-                <article
+                <motion.article
                   key={item.id}
-                  className="rounded-2xl border border-[#E3DACD] bg-[#FFFDF9] overflow-hidden flex flex-col justify-between shadow-[0_4px_18px_rgba(44,30,22,0.03)] hover:shadow-[0_10px_28px_rgba(44,30,22,0.06)] transition-shadow"
+                  layout="position"
+                  transition={{ layout: { duration: 0.22, ease: [0.16, 1, 0.3, 1] } }}
+                  {...getAchItemProps(item.id)}
+                  className={`relative rounded-2xl border overflow-hidden flex flex-col justify-between transition-[border-color,background-color,box-shadow,opacity] duration-200 ${
+                    isDragging
+                      ? 'border-dashed border-[#B89352] bg-[#FFFDF9] opacity-45 scale-[0.99] shadow-none'
+                      : isDropTarget
+                        ? 'border-[#B89352] bg-[#FBF8F3] ring-2 ring-[#B89352]/45 shadow-[0_12px_30px_rgba(44,30,22,0.12)]'
+                        : 'border-[#E3DACD] bg-[#FFFDF9] shadow-[0_4px_18px_rgba(44,30,22,0.03)] hover:shadow-[0_10px_28px_rgba(44,30,22,0.06)]'
+                  }`}
                 >
+                  {isDropTarget && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 z-10 rounded-full bg-[#B89352] px-2.5 py-0.5 text-[10px] font-semibold tracking-wide text-[#FFFDF9] shadow-xs"
+                    >
+                      Move here
+                    </span>
+                  )}
                   <div>
                     {item.hasFile && (
                       <button
@@ -1478,6 +1651,34 @@ export const CertificatesPage: React.FC = () => {
                         </div>
 
                         <div className="flex items-center gap-1 shrink-0">
+                          {canShowHandle && (
+                            <button
+                              type="button"
+                              disabled={reordering || isBusy}
+                              {...handleProps}
+                              onClick={
+                                !isEditVerified
+                                  ? () =>
+                                      requestOwnerAction(() =>
+                                        showToast(
+                                          'Owner verified. Drag any achievement handle to reorder.',
+                                        ),
+                                      )
+                                  : undefined
+                              }
+                              aria-label={`Reorder ${item.title}`}
+                              title={
+                                isEditVerified
+                                  ? 'Drag to reorder (or use arrow keys)'
+                                  : 'Verify owner access to reorder'
+                              }
+                              className={`p-1.5 rounded-lg text-[#726155] hover:text-[#2C1E16] hover:bg-[#F3EDE2] transition-colors touch-none select-none disabled:opacity-40 ${
+                                isEditVerified ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
+                              }`}
+                            >
+                              <GripVertical className="w-4 h-4" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => requestOwnerAction(() => openEditAchievement(item))}
@@ -1553,11 +1754,12 @@ export const CertificatesPage: React.FC = () => {
                       Delete
                     </button>
                   </div>
-                </article>
+                </motion.article>
               );
             })}
           </div>
         )}
+        <SortableDragPreview label={activeAchLabel} previewRef={achPreviewRef} />
       </motion.section>
 
       {/* ================================================================= */}
