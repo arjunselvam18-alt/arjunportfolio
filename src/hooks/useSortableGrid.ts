@@ -86,20 +86,22 @@ function findTargetSortableId(
   }
 
   // Fallback for pointer resting inside the grid gap between cards
+  const containerRect = container.getBoundingClientRect();
+  const insideContainer =
+    clientX >= containerRect.left - GAP_HIT_PADDING_PX &&
+    clientX <= containerRect.right + GAP_HIT_PADDING_PX &&
+    clientY >= containerRect.top - GAP_HIT_PADDING_PX &&
+    clientY <= containerRect.bottom + GAP_HIT_PADDING_PX;
+  if (!insideContainer) return null;
+
   let closestId: string | null = null;
   let closestDistSq = Number.POSITIVE_INFINITY;
   const children = container.querySelectorAll<HTMLElement>(':scope > [data-sortable-id]');
   for (const child of children) {
     const rect = child.getBoundingClientRect();
-    const withinX =
-      clientX >= rect.left - GAP_HIT_PADDING_PX && clientX <= rect.right + GAP_HIT_PADDING_PX;
-    const withinY =
-      clientY >= rect.top - GAP_HIT_PADDING_PX && clientY <= rect.bottom + GAP_HIT_PADDING_PX;
-    if (!withinX || !withinY) continue;
-
-    const cx = rect.left + rect.width / 2;
-    const cy = rect.top + rect.height / 2;
-    const distSq = (clientX - cx) ** 2 + (clientY - cy) ** 2;
+    const clampedX = Math.max(rect.left, Math.min(clientX, rect.right));
+    const clampedY = Math.max(rect.top, Math.min(clientY, rect.bottom));
+    const distSq = (clientX - clampedX) ** 2 + (clientY - clampedY) ** 2;
     if (distSq < closestDistSq) {
       closestDistSq = distSq;
       closestId = child.getAttribute('data-sortable-id');
